@@ -26,8 +26,8 @@ android {
         applicationId = "com.kuro.musedeckswitcher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 104
-        versionName = "1.0.4"
+        versionCode = 105
+        versionName = "1.0.5"
     }
 
     signingConfigs {
@@ -55,7 +55,7 @@ android {
         create("clone1") {
             dimension = "clone"
             applicationId = "com.kuro.musedeckswitcher"
-            resValue("string", "app_name", "Muse Switcher \u00b7 1")
+            resValue("string", "app_name", "Muse Deck Switcher")
         }
         create("clone2") {
             dimension = "clone"

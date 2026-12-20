@@ -947,71 +947,28 @@ class MainActivity : AppCompatActivity() {
             settingsSection.addView(dashboardRow(text) { closeDashboard(); action() })
         }
 
-        // Bawah dashboard: toggle tema geser (kiri bulan sabit 3D =
-        // Dark, kanan matahari 3D = Light), lalu grid menu kecil
+        // Bawah dashboard: switch Dark|Light, lalu grid menu kecil
         // Proxy/VPN | Pengaturan | Repo sejajar.
-        val themeTrack = FrameLayout(this).apply {
-            background = roundedBg(card, 22, hairline)
+        val themeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = roundedBg(card, 18, hairline)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(44))
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 .apply { topMargin = dp(12) }
-            contentDescription = s(
-                "Toggle tema: kiri Dark bulan sabit, kanan Light matahari",
-                "Theme toggle: left Dark crescent moon, right Light sun"
-            )
-            isClickable = true; isFocusable = true
         }
-        // Thumb geser: kiri saat Dark, kanan saat Light.
-        themeTrack.addView(View(this).apply {
-            background = roundedBg(accent, 20)
-            layoutParams = FrameLayout.LayoutParams(dp(64), dp(36)).apply {
-                gravity = (if (night) Gravity.START else Gravity.END) or Gravity.CENTER_VERTICAL
-                marginStart = dp(4); marginEnd = dp(4)
-            }
-        })
-        themeTrack.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_theme_moon)
-            layoutParams = FrameLayout.LayoutParams(dp(32), dp(32)).apply {
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                marginStart = dp(20)
-            }
-        })
-        themeTrack.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_theme_sun)
-            layoutParams = FrameLayout.LayoutParams(dp(32), dp(32)).apply {
-                gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                marginEnd = dp(20)
-            }
-        })
-        themeTrack.addView(label("Dark", 13f, bold = true,
-            color = if (night) Color.WHITE else inkSecondary).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                marginStart = dp(58)
-            }
-        })
-        themeTrack.addView(label("Light", 13f, bold = true,
-            color = if (!night) Color.WHITE else inkSecondary).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                marginEnd = dp(58)
-            }
-        })
-        themeTrack.setOnTouchListener { v, e ->
-            if (e.action == android.view.MotionEvent.ACTION_UP) {
-                val dark = e.x < v.width / 2f
-                AppCompatDelegate.setDefaultNightMode(
-                    if (dark) AppCompatDelegate.MODE_NIGHT_YES
-                    else AppCompatDelegate.MODE_NIGHT_NO)
-                v.performClick()
-            }
-            true
+        fun themeBtn(text: String, dark: Boolean) = smallButton(text) {
+            AppCompatDelegate.setDefaultNightMode(
+                if (dark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO)
+        }.apply {
+            val active = night == dark
+            setTextColor(if (active) Color.WHITE else inkSecondary)
+            background = roundedBg(if (active) accent else Color.TRANSPARENT, 14)
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
         }
-        dashboardContent.addView(themeTrack)
+        themeRow.addView(themeBtn("\u263e Dark", true))
+        themeRow.addView(themeBtn("\u2600 Light", false))
+        dashboardContent.addView(themeRow)
         val menuGrid = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -1039,36 +996,6 @@ class MainActivity : AppCompatActivity() {
         dashboardContent.addView(menuGrid)
         dashboardContent.addView(vpnSection)
         dashboardContent.addView(settingsSection)
-
-        // Jolly melambai di bawah dashboard (aset resmi musemoji-wave).
-        val jolly = ImageView(this).apply {
-            setImageResource(R.drawable.jolly_wave)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "Jolly melambai"
-            layoutParams = LinearLayout.LayoutParams(dp(96), dp(96)).apply {
-                gravity = Gravity.START
-                marginStart = -dp(36)
-                topMargin = dp(14)
-            }
-        }
-        dashboardContent.addView(jolly)
-        jolly.post {
-            jolly.pivotX = jolly.width / 2f
-            jolly.pivotY = jolly.height.toFloat()
-            val sway = ObjectAnimator.ofFloat(jolly, View.ROTATION, -5f, 5f).apply {
-                duration = 650
-                repeatCount = ValueAnimator.INFINITE
-                repeatMode = ValueAnimator.REVERSE
-            }
-            val bob = ObjectAnimator.ofFloat(
-                jolly, View.TRANSLATION_Y, 0f, -dp(5).toFloat()
-            ).apply {
-                duration = 650
-                repeatCount = ValueAnimator.INFINITE
-                repeatMode = ValueAnimator.REVERSE
-            }
-            AnimatorSet().apply { playTogether(sway, bob); start() }
-        }
 
         dashboardScroll = ScrollView(this).apply {
             setBackgroundColor(canvas)
