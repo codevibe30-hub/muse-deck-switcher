@@ -1,6 +1,9 @@
 package com.musedeck.app
 
 import android.Manifest
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.ContentValues
@@ -1036,6 +1039,36 @@ class MainActivity : AppCompatActivity() {
         dashboardContent.addView(menuGrid)
         dashboardContent.addView(vpnSection)
         dashboardContent.addView(settingsSection)
+
+        // Jolly melambai di bawah dashboard (aset resmi musemoji-wave).
+        val jolly = ImageView(this).apply {
+            setImageResource(R.drawable.jolly_wave)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "Jolly melambai"
+            layoutParams = LinearLayout.LayoutParams(dp(96), dp(96)).apply {
+                gravity = Gravity.START
+                marginStart = -dp(36)
+                topMargin = dp(14)
+            }
+        }
+        dashboardContent.addView(jolly)
+        jolly.post {
+            jolly.pivotX = jolly.width / 2f
+            jolly.pivotY = jolly.height.toFloat()
+            val sway = ObjectAnimator.ofFloat(jolly, View.ROTATION, -5f, 5f).apply {
+                duration = 650
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+            }
+            val bob = ObjectAnimator.ofFloat(
+                jolly, View.TRANSLATION_Y, 0f, -dp(5).toFloat()
+            ).apply {
+                duration = 650
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+            }
+            AnimatorSet().apply { playTogether(sway, bob); start() }
+        }
 
         dashboardScroll = ScrollView(this).apply {
             setBackgroundColor(canvas)
