@@ -7,6 +7,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -42,6 +43,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -51,6 +53,7 @@ import androidx.core.net.toUri
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -71,6 +74,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
+import org.json.JSONObject
 
 /**
  * Muse Deck Android: banyak akun Muse (WebView profil terisolasi) + VPN
@@ -157,6 +161,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var settingsSection: LinearLayout
     private lateinit var manageProfilesButton: Button
     private var addAccountBtn: Button? = null
+    private var drawerSubtitle: TextView? = null
+    // Usage per akun dari bridge Muse Switcher kita (muse_bridge.js):
+    // remainingPercent weekly, extraRemainingPercent bonus, resetText.
+    private val usageByAccount = mutableMapOf<String, JSONObject>()
+    private val avatarByAccount = mutableMapOf<String, String>()
+    private val cloneLabel: String
+        get() = when {
+            packageName.endsWith("2") -> "2"
+            packageName.endsWith("3") -> "3"
+            else -> "1"
+        }
     private var rootFrame: FrameLayout? = null
     private var tourOverlay: FrameLayout? = null
     private var tourStepIndex = 0
@@ -196,12 +211,12 @@ class MainActivity : AppCompatActivity() {
             Configuration.UI_MODE_NIGHT_YES
 
     // Token DESIGN.md (Apple-style): satu aksen, canvas tenang, tanpa slop.
-    private val canvas get() = if (night) Color.parseColor("#000000") else Color.parseColor("#f5f5f7")
-    private val card get() = if (night) Color.parseColor("#272729") else Color.WHITE
+    private val canvas get() = if (night) Color.parseColor("#000000") else Color.parseColor("#f5efe3")
+    private val card get() = if (night) Color.parseColor("#111318") else Color.parseColor("#fffaf0")
     private val ink get() = if (night) Color.parseColor("#f5f5f7") else Color.parseColor("#1d1d1f")
     private val inkSecondary
         get() = if (night) Color.argb(166, 245, 245, 247) else Color.argb(153, 0, 0, 0)
-    private val accent get() = if (night) Color.parseColor("#2997ff") else Color.parseColor("#0071e3")
+    private val accent get() = Color.parseColor("#2f7bff")
     private val hairline
         get() = if (night) Color.argb(36, 255, 255, 255) else Color.argb(20, 0, 0, 0)
     private val fillControl get() = Color.argb(31, 120, 120, 128)
@@ -407,7 +422,7 @@ class MainActivity : AppCompatActivity() {
         // ketemu layar pilih bahasa + tour, pengguna lama hasil update
         // tidak boleh dipaksa onboarding.
         val hasExistingData = store.hasExistingData()
-        uiLang = resolveUiLanguage(store.uiLanguageRaw, systemLanguage())
+        uiLang = UiLanguage.INDONESIAN // full Indonesia (perintah Baginda Raja)
         multiProfileSupported =
             WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
 
@@ -425,22 +440,8 @@ class MainActivity : AppCompatActivity() {
             ?: accounts.firstOrNull()?.id
         profiles = store.loadProfiles()
 
-        when (
-            onboardingStage(
-                hasExistingData = hasExistingData,
-                languageChosen = store.uiLanguageRaw != null,
-                tourDone = store.onboardingTourDone
-            )
-        ) {
-            OnboardingStage.LANGUAGE_PICKER -> showLanguagePickerFirstRun()
-            OnboardingStage.TOUR -> showTourFirstRun()
-            OnboardingStage.NONE -> {
-                // Pengguna lama: tandai selesai supaya memilih bahasa
-                // nanti di menu tidak memicu tour paksa.
-                if (!store.onboardingTourDone) store.onboardingTourDone = true
-                startMainUi()
-            }
-        }
+        if (!store.onboardingTourDone) store.onboardingTourDone = true
+        startMainUi()
     }
 
     private fun systemLanguage(): String? =
@@ -822,65 +823,61 @@ class MainActivity : AppCompatActivity() {
         }.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = 0 })
         content.addView(bottomBar)
 
-        // ---- Drawer kiri: akun + Jalur internet + Pengaturan ----
+        // ---- Drawer kiri gaya Muse Switcher kita ----
         val drawerContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(24))
+            setPadding(dp(14), dp(16), dp(14), dp(24))
+            setBackgroundColor(canvas)
         }
-        drawerContent.addView(label("Muse Deck", 22f, bold = true))
-        drawerContent.addView(
-            label(
-                s(
-                    "Akun, VPN, dan Pengaturan ada di menu ini. Ketuk di " +
-                        "luar menu atau tombol Back untuk menutup.",
-                    "Accounts, VPN, and Settings live in this menu. Tap " +
-                        "outside the menu or press Back to close it."
-                ),
-                13f, color = inkSecondary
-            ).apply { setPadding(0, dp(4), 0, dp(8)) }
-        )
-
-        accountSection = LinearLayout(this).apply {
+        val heading = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        heading.addView(label("M", 22f, bold = true, color = Color.WHITE).apply {
+            gravity = Gravity.CENTER
+            background = roundedBg(accent, 14)
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+        })
+        val headingText = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginStart = dp(12) }
         }
-        accountSection.addView(drawerSectionTitle(s("Akun", "Accounts")))
+        headingText.addView(label("Muse Switcher \u00b7 $cloneLabel", 21f, bold = true))
+        drawerSubtitle = label("", 13f, color = inkSecondary)
+        headingText.addView(drawerSubtitle)
+        heading.addView(headingText)
+        drawerContent.addView(heading)
+
+        accountSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         multiProfileNote = label(
-            s(
-                "WebView di HP ini tidak mendukung profil terpisah, jadi hanya " +
-                    "satu akun yang bisa dipakai dengan aman di sini.",
-                "This phone's WebView does not support separate profiles, so " +
-                    "only one account can be used safely here."
-            ),
+            "WebView di HP ini tidak mendukung profil terpisah, jadi hanya satu akun yang bisa dipakai dengan aman di sini.",
             13f, color = warning
         ).apply {
-            setPadding(0, 0, 0, dp(6))
+            setPadding(0, dp(8), 0, dp(6))
             visibility = if (multiProfileSupported) View.GONE else View.VISIBLE
         }
         accountSection.addView(multiProfileNote)
         accountArea = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         accountSection.addView(accountArea)
         drawerContent.addView(accountSection)
 
+        // VPN/WireGuard asli Muse Deck, dibuka dari menu Proxy/VPN.
         vpnSection = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
         }
-        vpnSection.addView(drawerSectionTitle(s("Jalur internet", "Internet route")))
-        statusText = label(s("VPN mati", "VPN off"), 16f, bold = true).apply {
-            isSingleLine = false
-            maxLines = 3
-            ellipsize = null
+        vpnSection.addView(drawerSectionTitle("Proxy/VPN \u00b7 WireGuard"))
+        statusText = label("VPN mati", 16f, bold = true).apply {
+            isSingleLine = false; maxLines = 3; ellipsize = null
         }
         vpnSection.addView(statusText)
-        ipText = label("IP: —", 12f, color = inkSecondary).apply {
+        ipText = label("IP: \u2014", 12f, color = inkSecondary).apply {
             typeface = Typeface.MONOSPACE
-            isSingleLine = false
-            maxLines = 3
-            ellipsize = null
+            isSingleLine = false; maxLines = 3; ellipsize = null
             setPadding(0, dp(2), 0, dp(6))
         }
         vpnSection.addView(ipText)
@@ -891,63 +888,71 @@ class MainActivity : AppCompatActivity() {
             setTypeface(typeface, Typeface.BOLD)
             minHeight = dp(52)
             setPadding(dp(12), 0, dp(12), 0)
-            contentDescription = s(
-                "Saklar VPN. Nyalakan untuk memakai VPN, matikan untuk " +
-                    "koneksi biasa.",
-                "VPN switch. Turn on to use the VPN, off for a normal " +
-                    "connection."
-            )
+            contentDescription = "Saklar VPN WireGuard"
             setOnCheckedChangeListener { _, checked ->
                 if (checked == vpnState.vpnDesired) return@setOnCheckedChangeListener
                 if (checked) onToggleOn() else onToggleOff()
             }
         }
         vpnSection.addView(vpnSwitch)
-        vpnSection.addView(drawerRow(s("Impor file .conf", "Import .conf file")) {
-            closeDrawer()
-            importLauncher.launch(arrayOf("*/*"))
+        vpnSection.addView(drawerRow("Impor file .conf") {
+            closeDrawer(); importLauncher.launch(arrayOf("*/*"))
         })
-        manageProfilesButton = drawerRow("") {
-            closeDrawer()
-            manageProfilesDialog()
-        }
+        manageProfilesButton = drawerRow("") { closeDrawer(); manageProfilesDialog() }
         vpnSection.addView(manageProfilesButton)
-        vpnSection.addView(
-            label(
-                s(
-                    "Android hanya mengizinkan satu VPN aktif; VPN ini " +
-                        "menggantikan VPN aplikasi lain selama menyala, dan " +
-                        "hanya trafik Muse Deck yang masuk tunnel.",
-                    "Android allows only one active VPN; this VPN replaces " +
-                        "another app's VPN while on, and only Muse Deck " +
-                        "traffic enters the tunnel."
-                ),
-                12f, color = inkSecondary
-            ).apply { setPadding(dp(4), dp(10), dp(4), 0) }
-        )
-        drawerContent.addView(vpnSection)
+        vpnSection.addView(label(
+            "Android hanya mengizinkan satu VPN aktif; VPN ini menggantikan VPN aplikasi lain selama menyala, dan hanya trafik aplikasi ini yang masuk tunnel.",
+            12f, color = inkSecondary
+        ).apply { setPadding(dp(4), dp(10), dp(4), 0) })
 
         settingsSection = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
         }
-        settingsSection.addView(drawerSectionTitle(s("Pengaturan", "Settings")))
+        settingsSection.addView(drawerSectionTitle("Pengaturan"))
         val settingsRows: List<Pair<String, () -> Unit>> = listOf(
-            s("Privasi", "Privacy") to { privacyDialog() },
-            s("Tes kebocoran", "Leak test") to { leakTestDialog() },
-            s("Bahasa", "Language") to { languageDialog() },
-            s("Pembaruan", "Updates") to { updatesDialog() },
-            s("Diagnostik", "Diagnostics") to { diagnosticsDialog() },
-            s("Unduhan", "Downloads") to { downloadsDialog() },
-            s("Notifikasi", "Notifications") to { notificationsDialog() },
-            s("Ulangi tour", "Replay the tour") to { showTourReplay() }
+            "Privasi" to { privacyDialog() },
+            "Tes kebocoran" to { leakTestDialog() },
+            "Pembaruan" to { updatesDialog() },
+            "Diagnostik" to { diagnosticsDialog() },
+            "Unduhan" to { downloadsDialog() },
+            "Notifikasi" to { notificationsDialog() }
         )
         for ((text, action) in settingsRows) {
-            settingsSection.addView(drawerRow(text) {
-                closeDrawer()
-                action()
-            })
+            settingsSection.addView(drawerRow(text) { closeDrawer(); action() })
         }
+
+        // Bawah sidebar: switch Dark|Light, Proxy/VPN, Pengaturan, Repo.
+        val themeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = roundedBg(card, 18, hairline)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(18) }
+        }
+        fun themeBtn(text: String, dark: Boolean) = smallButton(text) {
+            AppCompatDelegate.setDefaultNightMode(
+                if (dark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO)
+        }.apply {
+            val active = night == dark
+            setTextColor(if (active) Color.WHITE else inkSecondary)
+            background = roundedBg(if (active) accent else Color.TRANSPARENT, 14)
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+        }
+        themeRow.addView(themeBtn("\u263e Dark", true))
+        themeRow.addView(themeBtn("\u2600 Light", false))
+        drawerContent.addView(themeRow)
+        drawerContent.addView(sidebarMenuButton("Proxy/VPN") {
+            vpnSection.visibility = if (vpnSection.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            updateManageProfilesLabel()
+        })
+        drawerContent.addView(vpnSection)
+        drawerContent.addView(sidebarMenuButton("\u2699 Pengaturan") {
+            settingsSection.visibility = if (settingsSection.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        })
         drawerContent.addView(settingsSection)
+        drawerContent.addView(sidebarMenuButton("Repo") { repoDialog() })
 
         drawerScroll = ScrollView(this).apply {
             setBackgroundColor(canvas)
@@ -1011,6 +1016,73 @@ class MainActivity : AppCompatActivity() {
             ).apply { topMargin = dp(6) }
         }
 
+    private fun sidebarMenuButton(text: String, action: () -> Unit): Button =
+        smallButton(text, action).apply {
+            gravity = Gravity.CENTER
+            textSize = 16f
+            setTextColor(accent)
+            background = roundedBg(card, 18, hairline)
+            minHeight = dp(56)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(10) }
+        }
+
+    private fun repoDialog() {
+        val sb = StringBuilder()
+        for (a in accounts) {
+            val u = usageByAccount[a.id]
+            val names = u?.optJSONArray("installedNames")
+            sb.append(a.name).append(": ")
+            if (names != null && names.length() > 0) {
+                sb.append((0 until names.length()).joinToString(", ") { names.optString(it) })
+            } else sb.append("belum kebaca \u2014 buka akunnya dulu")
+            sb.append("\n\n")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Repo / skill per agent")
+            .setMessage(if (accounts.isEmpty()) "Belum ada akun." else sb.toString().trim())
+            .setPositiveButton("Tutup", null).show()
+    }
+
+    /** Bar usage: teks sisa %, isi = terpakai (100-sisa), merah hanya sisa<=15. */
+    private fun usageBar(title: String, remaining: Int?): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(8) }
+        }
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        head.addView(label(title, 13f, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        head.addView(label(
+            if (remaining == null) "belum kebaca" else "Sisa $remaining%",
+            13f, bold = true,
+            color = if (remaining != null && remaining <= 15) danger else inkSecondary))
+        col.addView(head)
+        val track = FrameLayout(this).apply {
+            background = roundedBg(Color.argb(46, 120, 120, 128), 4)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(7)).apply { topMargin = dp(4) }
+        }
+        if (remaining != null) {
+            val used = (100 - remaining).coerceIn(0, 100)
+            if (used > 0) track.addView(View(this).apply {
+                background = roundedBg(if (remaining <= 15) danger else accent, 4)
+                layoutParams = FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT)
+            }.also { v ->
+                track.post {
+                    val w = (track.width * used / 100f).toInt().coerceAtLeast(dp(7))
+                    v.layoutParams = FrameLayout.LayoutParams(w, ViewGroup.LayoutParams.MATCH_PARENT)
+                }
+            })
+        }
+        col.addView(track)
+        return col
+    }
+
     private fun updateManageProfilesLabel() {
         if (!::manageProfilesButton.isInitialized) return
         val selectedProfile =
@@ -1047,7 +1119,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateActiveAccountLabel() {
         if (!::activeAccountLabel.isInitialized) return
         activeAccountLabel.text =
-            accounts.firstOrNull { it.id == activeAccountId }?.name ?: "Muse Deck"
+            accounts.firstOrNull { it.id == activeAccountId }?.name ?: "Muse Switcher"
     }
 
     // ---------------- Akun & WebView ----------------
@@ -1062,22 +1134,27 @@ class MainActivity : AppCompatActivity() {
      */
     private fun renderAccounts() {
         if (!::accountArea.isInitialized) return
+        drawerSubtitle?.text = "${accounts.size} akun wadah terpisah"
         accountArea.removeAllViews()
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(16); bottomMargin = dp(12) }
         }
-        container.addView(
-            label(
-                s("Akun (${accounts.size})", "Accounts (${accounts.size})"),
-                13f, bold = true, color = inkSecondary
-            ).apply { setPadding(dp(4), 0, dp(4), dp(4)) }
-        )
-        for (account in accounts) {
-            container.addView(accountRow(account))
-        }
-        val add = addAccountButton()
-        addAccountBtn = add
-        container.addView(add)
+        val add = addAccountButton(); addAccountBtn = add
+        topRow.addView(add)
+        topRow.addView(smallButton("\u2601 Impor") {
+            closeDrawer(); importLauncher.launch(arrayOf("*/*"))
+        }.apply {
+            textSize = 16f; minHeight = dp(56)
+            background = roundedBg(card, 28, hairline)
+            layoutParams = LinearLayout.LayoutParams(0, dp(56), 0.8f)
+                .apply { marginStart = dp(10) }
+        })
+        container.addView(topRow)
+        for (account in accounts) container.addView(accountRow(account))
         accountArea.addView(container)
         updateActiveAccountLabel()
     }
@@ -1088,12 +1165,11 @@ class MainActivity : AppCompatActivity() {
             addAccountDialog()
         }
         add.textSize = 16f
-        add.minHeight = dp(52)
+        add.setTextColor(Color.WHITE)
+        add.background = roundedBg(accent, 28)
+        add.minHeight = dp(56)
         add.setPadding(dp(16), dp(6), dp(16), dp(6))
-        add.layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(8) }
+        add.layoutParams = LinearLayout.LayoutParams(0, dp(56), 1.2f)
         add.isEnabled = multiProfileSupported
         add.alpha = if (multiProfileSupported) 1f else 0.4f
         return add
@@ -1101,119 +1177,80 @@ class MainActivity : AppCompatActivity() {
 
     private fun accountRow(account: Account): View {
         val selected = account.id == activeAccountId
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = roundedBg(
-                if (selected) Color.argb(31, 0, 113, 227) else Color.TRANSPARENT, 14
-            )
-            setPadding(dp(8), dp(4), dp(4), dp(4))
-            minimumHeight = dp(56)
-            isClickable = true
-            isFocusable = true
+        val u = usageByAccount[account.id]
+        val weekly = if (u != null && u.has("remainingPercent")) u.optInt("remainingPercent") else null
+        val bonus = if (u != null && u.has("extraRemainingPercent")) u.optInt("extraRemainingPercent") else null
+        val cardView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(card, 18, if (selected) accent else hairline)
+            setPadding(dp(14), dp(12), dp(14), dp(10))
+            isClickable = true; isFocusable = true
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(2) }
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { bottomMargin = dp(10) }
             setOnClickListener { switchAccount(account.id) }
         }
-        // Avatar: inisial nama dalam lingkaran kecil.
-        row.addView(
-            label(
-                account.name.trim().firstOrNull()?.uppercase() ?: "A",
-                14f, bold = true,
-                color = if (selected) Color.WHITE else ink
-            ).apply {
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        }
+        val avatarData = avatarByAccount[account.id]
+        val bmp = try {
+            if (!avatarData.isNullOrBlank() && avatarData.contains(",")) {
+                val bytes = Base64.decode(avatarData.substringAfter(","), Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } else null
+        } catch (e: Exception) { null }
+        if (bmp != null) {
+            head.addView(ImageView(this).apply {
+                setImageBitmap(bmp); scaleType = ImageView.ScaleType.CENTER_CROP
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            })
+        } else {
+            head.addView(label(account.name.trim().firstOrNull()?.uppercase() ?: "A",
+                18f, bold = true, color = Color.WHITE).apply {
                 gravity = Gravity.CENTER
-                background = roundedBg(if (selected) accent else fillControl, 980)
-                layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
-            }
-        )
+                background = roundedBg(accent, 12)
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            })
+        }
         val main = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-            ).apply { marginStart = dp(10) }
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginStart = dp(12) }
         }
-        main.addView(
-            label(account.name, 16f, bold = selected).apply {
-                isSingleLine = false
-                maxLines = 2
-                ellipsize = null
-            }
-        )
-        main.addView(
-            label(
-                (if (account.sleeping) {
-                    s("Tidur (hemat RAM)", "Sleeping (saving RAM)")
-                } else {
-                    sessionStatusLabel(account.sessionStatus, uiLang)
-                }) + " · " + relativeTimeShort(
-                    account.lastActiveMs, System.currentTimeMillis(), uiLang
-                ),
-                13f, color = inkSecondary
-            ).apply {
-                isSingleLine = false
-                maxLines = 2
-                ellipsize = null
-            }
-        )
-        row.addView(main)
-        // Switch On/Off hijau gaya iOS: On = bangun, Off = tidur.
-        val on = !account.sleeping
-        row.addView(
-            label(if (on) "On" else "Off", 12f, bold = true, color = inkSecondary)
-                .apply { setPadding(0, 0, dp(6), 0) }
-        )
-        row.addView(
-            androidx.appcompat.widget.SwitchCompat(this).apply {
-                isChecked = on
-                showText = false
-                minHeight = dp(48)
-                minWidth = dp(52)
-                contentDescription = if (on) {
-                    s(
-                        "Akun bangun. Matikan (Off) untuk menidurkannya " +
-                            "dan hemat RAM; login tetap tersimpan.",
-                        "Account is awake. Turn Off to sleep it and " +
-                            "save RAM; the login stays saved."
-                    )
-                } else {
-                    s(
-                        "Akun tidur untuk hemat RAM. Nyalakan (On) " +
-                            "untuk membangunkannya; tanpa login ulang.",
-                        "Account is sleeping to save RAM. Turn On to " +
-                            "wake it; no sign-in again."
-                    )
-                }
-                thumbTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
-                trackTintList = android.content.res.ColorStateList(
-                    arrayOf(
-                        intArrayOf(android.R.attr.state_checked),
-                        intArrayOf()
-                    ),
-                    intArrayOf(
-                        Color.parseColor("#34c759"),
-                        Color.argb(82, 120, 120, 128)
-                    )
-                )
-                setOnCheckedChangeListener { _, checked ->
-                    if (checked) wakeAccount(account) else sleepAccount(account)
-                }
-            }
-        )
-        row.addView(
-            smallButton("…") { accountMenuDialog(account) }.apply {
-                contentDescription = s(
-                    "Menu akun ${account.name}", "Account menu for ${account.name}"
-                )
-                textSize = 20f
-                minWidth = dp(48)
-                minimumWidth = dp(48)
-                setPadding(dp(6), dp(4), dp(6), dp(4))
-            }
-        )
-        return row
+        main.addView(label(account.name, 17f, bold = true).apply {
+            isSingleLine = false; maxLines = 2; ellipsize = null
+        })
+        val reset = u?.optString("resetText")?.takeIf { it.isNotBlank() }
+        main.addView(label(
+            listOfNotNull(
+                weekly?.let { "Sisa $it%" },
+                reset,
+                if (weekly == null) sessionStatusLabel(account.sessionStatus, uiLang) else null
+            ).joinToString(" \u00b7 "),
+            13f, color = inkSecondary).apply {
+            isSingleLine = false; maxLines = 2; ellipsize = null
+        })
+        head.addView(main)
+        cardView.addView(head)
+        cardView.addView(usageBar("Weekly", weekly))
+        cardView.addView(usageBar("Bonus", bonus))
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(6) }
+        }
+        fun act(text: String, color: Int, fn: () -> Unit) = smallButton(text, fn).apply {
+            textSize = 17f; setTextColor(color)
+            background = roundedBg(Color.TRANSPARENT, 12)
+            minWidth = dp(52); minimumWidth = dp(52); minHeight = dp(48)
+        }
+        actions.addView(act("\ud83d\udccc", inkSecondary) { switchAccount(account.id) })
+        actions.addView(act("\u270e", inkSecondary) { accountMenuDialog(account) })
+        actions.addView(act("\ud83d\uddd1", danger) { deleteAccount(account) })
+        cardView.addView(actions)
+        return cardView
     }
 
     private fun switchAccount(id: String) {
@@ -1708,6 +1745,8 @@ class MainActivity : AppCompatActivity() {
         web.addJavascriptInterface(
             BlobDownloadBridge(), "MuseDeckDownload"
         )
+        web.addJavascriptInterface(SwitcherBridge(accountId), "MuseAndroid")
+        web.addJavascriptInterface(SwitcherBridge(accountId), "MuseAndroidBridge")
         installDownloadNameCapture(web)
         installMediaLongPress(web, accountId)
         applyIsolation(web)
@@ -2553,6 +2592,69 @@ class MainActivity : AppCompatActivity() {
         maybeAutoUpdateCheck()
     }
 
+    /** Bridge usage/avatar/repo dari Muse Switcher kita. */
+    private inner class SwitcherBridge(private val accountId: String) {
+        @JavascriptInterface fun reportQuota(json: String) {
+            try {
+                val obj = JSONObject(json)
+                mainHandler.post {
+                    val prev = usageByAccount[accountId]
+                    if (prev != null) {
+                        for (k in listOf("installedNames")) {
+                            if (!obj.has(k) && prev.has(k)) obj.put(k, prev.get(k))
+                        }
+                    }
+                    usageByAccount[accountId] = obj
+                    renderAccounts()
+                }
+            } catch (e: Exception) { }
+        }
+        @JavascriptInterface fun reportIdentity(avatar: String, email: String) {
+            if (avatar.isNotBlank()) mainHandler.post {
+                avatarByAccount[accountId] = avatar; renderAccounts()
+            }
+        }
+        @JavascriptInterface fun reportStatus(a: String, b: String) {}
+        @JavascriptInterface fun reportUsageStatus(a: String, b: String) {}
+        @JavascriptInterface fun reportIdentityStatus(a: String, b: String) {}
+        @JavascriptInterface fun reportAutoApproved(label: String) {}
+        @JavascriptInterface fun reportInstalled(json: String) {
+            try {
+                val arr = JSONObject(json).optJSONArray("names") ?: return
+                mainHandler.post {
+                    val obj = usageByAccount[accountId] ?: JSONObject()
+                    obj.put("installedNames", arr)
+                    usageByAccount[accountId] = obj
+                }
+            } catch (e: Exception) { }
+        }
+        @JavascriptInterface fun reportInstalledStatus(a: String, b: String) {}
+        @JavascriptInterface fun postMessage(json: String) {
+            try {
+                val o = JSONObject(json)
+                when (o.optString("type")) {
+                    "quota" -> reportQuota(o.optString("quotaJson"))
+                    "identity" -> reportIdentity(o.optString("avatar"), o.optString("email"))
+                    "installed" -> {
+                        val arr = o.optJSONArray("items") ?: return
+                        mainHandler.post {
+                            val obj = usageByAccount[accountId] ?: JSONObject()
+                            obj.put("installedNames", arr)
+                            usageByAccount[accountId] = obj
+                        }
+                    }
+                }
+            } catch (e: Exception) { }
+        }
+    }
+
+    private fun injectSwitcherBridge(web: WebView) {
+        try {
+            val js = assets.open("muse_bridge.js").bufferedReader().readText()
+            web.evaluateJavascript(js, null)
+        } catch (e: Exception) { }
+    }
+
     private inner class DeckWebViewClient(
         private val accountId: String,
         private val isPopup: Boolean = false
@@ -2639,6 +2741,7 @@ class MainActivity : AppCompatActivity() {
             touchAccount(accountId, url)
             if (view != null) {
                 maybeAutofillEmail(view, accountId)
+                injectSwitcherBridge(view)
                 // Status login dari bukti halaman; SPA Muse
                 // merender form/chat belakangan, probe diulang.
                 probeSessionStatus(view, accountId)

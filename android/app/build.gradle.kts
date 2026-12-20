@@ -23,11 +23,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.musedeck.app"
+        applicationId = "com.kuro.musedeckswitcher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "0.3.6"
+        versionCode = 100
+        versionName = "1.0.0"
     }
 
     signingConfigs {
@@ -47,6 +47,25 @@ android {
                 enableV2Signing = true
                 enableV3Signing = true
             }
+        }
+    }
+
+    flavorDimensions += "clone"
+    productFlavors {
+        create("clone1") {
+            dimension = "clone"
+            applicationId = "com.kuro.musedeckswitcher"
+            resValue("string", "app_name", "Muse Switcher \u00b7 1")
+        }
+        create("clone2") {
+            dimension = "clone"
+            applicationId = "com.kuro.musedeckswitcher2"
+            resValue("string", "app_name", "Muse Switcher \u00b7 2")
+        }
+        create("clone3") {
+            dimension = "clone"
+            applicationId = "com.kuro.musedeckswitcher3"
+            resValue("string", "app_name", "Muse Switcher \u00b7 3")
         }
     }
 

@@ -19,3 +19,6 @@ android/captures/
 *.jks
 *.keystore
 keystore.properties
+
+.gradle-home/
+cacerts
