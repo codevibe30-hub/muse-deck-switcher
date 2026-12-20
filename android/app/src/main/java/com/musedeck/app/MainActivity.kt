@@ -43,6 +43,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.PopupWindow
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -161,6 +162,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var settingsSection: LinearLayout
     private lateinit var manageProfilesButton: Button
     private var addAccountBtn: Button? = null
+    private var bottomSwitcherButton: Button? = null
     private var drawerSubtitle: TextView? = null
     // Usage per akun dari bridge Muse Switcher kita (muse_bridge.js):
     // remainingPercent weekly, extraRemainingPercent bonus, resetText.
@@ -809,12 +811,14 @@ class MainActivity : AppCompatActivity() {
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, weight
                 ).apply { marginEnd = dp(6) }
             }
-        bottomBar.addView(navButton("‹", s("Kembali ke halaman sebelumnya", "Back to the previous page"), 0.55f) {
-            activeWebView()?.let { if (it.canGoBack()) it.goBack() }
-        })
-        bottomBar.addView(navButton("›", s("Maju ke halaman berikutnya", "Forward to the next page"), 0.55f) {
-            activeWebView()?.let { if (it.canGoForward()) it.goForward() }
-        })
+        // Area kiri bar bawah: satu tombol Ganti akun, di-tap
+        // keluar list akun selebar tombolnya.
+        val switcherBtn = navButton(
+            s("\u21c4 Ganti akun", "\u21c4 Switch account"),
+            s("Pindah akun", "Switch account"), 1.1f
+        ) { showAccountSwitcherPopup() }
+        bottomSwitcherButton = switcherBtn
+        bottomBar.addView(switcherBtn)
         bottomBar.addView(navButton(s("Muat ulang", "Reload"), s("Muat ulang halaman", "Reload the page"), 1.4f) {
             if (!vpnState.blocked) activeWebView()?.reload()
         })
@@ -1157,6 +1161,103 @@ class MainActivity : AppCompatActivity() {
         for (account in accounts) container.addView(accountRow(account))
         accountArea.addView(container)
         updateActiveAccountLabel()
+    }
+
+    /** List akun popup kecil dari tombol Ganti akun. */
+    private fun showAccountSwitcherPopup() {
+        val anchor = bottomSwitcherButton ?: return
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(card, 16, hairline)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        val popupWidth = minOf((anchor.width * 0.72f).toInt(), dp(170))
+        val popup = PopupWindow(
+            list, popupWidth,
+            ViewGroup.LayoutParams.WRAP_CONTENT, true
+        ).apply {
+            elevation = dp(10).toFloat()
+            isOutsideTouchable = true
+        }
+        if (accounts.isEmpty()) {
+            list.addView(label(
+                s("Belum ada akun", "No accounts yet"), 14f,
+                color = inkSecondary
+            ).apply { setPadding(dp(10), dp(10), dp(10), dp(10)) })
+        }
+        for (account in accounts) {
+            val selected = account.id == activeAccountId
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg(
+                    if (selected) accent else Color.TRANSPARENT, 12
+                )
+                setPadding(dp(6), dp(5), dp(6), dp(5))
+                isClickable = true; isFocusable = true
+                contentDescription = s(
+                    "Pindah ke akun ${account.name}",
+                    "Switch to account ${account.name}"
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+                setOnClickListener {
+                    popup.dismiss()
+                    switchAccount(account.id)
+                }
+            }
+            val avatarData = avatarByAccount[account.id]
+            val bmp = try {
+                if (!avatarData.isNullOrBlank() && avatarData.contains(",")) {
+                    val bytes = Base64.decode(
+                        avatarData.substringAfter(","), Base64.DEFAULT
+                    )
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                } else null
+            } catch (e: Exception) { null }
+            if (bmp != null) {
+                row.addView(ImageView(this).apply {
+                    setImageBitmap(bmp)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
+                })
+            } else {
+                row.addView(label(
+                    account.name.trim().firstOrNull()?.uppercase() ?: "A",
+                    14f, bold = true,
+                    color = if (selected) accent else Color.WHITE
+                ).apply {
+                    gravity = Gravity.CENTER
+                    background = roundedBg(
+                        if (selected) Color.WHITE else accent, 16
+                    )
+                    layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
+                })
+            }
+            row.addView(label(
+                account.name, 13f, bold = selected,
+                color = if (selected) Color.WHITE else ink
+            ).apply {
+                isSingleLine = true; maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                ).apply { marginStart = dp(7) }
+            })
+            if (selected) {
+                row.addView(label("\u2713", 16f, bold = true,
+                    color = Color.WHITE))
+            }
+            list.addView(row)
+        }
+        // Popup kecil ringkas, lebih sempit dari tombol, muncul di atasnya.
+        list.measure(
+            View.MeasureSpec.makeMeasureSpec(popupWidth, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        popup.showAsDropDown(anchor, 0, -(anchor.height + list.measuredHeight + dp(6)))
     }
 
     private fun addAccountButton(): Button {
@@ -2372,13 +2473,13 @@ class MainActivity : AppCompatActivity() {
                     "kebocoran, Bahasa, Pembaruan, Diagnostik, Folder " +
                     "unduhan, Notifikasi, dan Ulangi tour kalau mau " +
                     "melihat tour ini lagi. Di bawah halaman Muse ada " +
-                    "tombol kembali, maju, Muat ulang, dan Beranda. " +
+                    "switcher akun, Muat ulang, dan Beranda. " +
                     "Selesai — selamat memakai Muse Deck!",
                 "Under Settings is everything else: Privacy, Leak test, " +
                     "Language, Updates, Diagnostics, Download folder, " +
                     "Notifications, and Replay the tour if you want to " +
-                    "see this tour again. Below the Muse page are back, " +
-                    "forward, Reload, and Home. Done — enjoy Muse Deck!"
+                    "see this tour again. Below the Muse page are an " +
+                    "account switcher, Reload, and Home. Done — enjoy Muse Deck!"
             )
         )
     )
