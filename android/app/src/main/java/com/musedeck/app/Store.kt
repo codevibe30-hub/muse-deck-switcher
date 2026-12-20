@@ -24,7 +24,9 @@ data class Account(
     var lastActiveMs: Long = 0L,
     var sessionStatus: SessionStatus = SessionStatus.NOT_OPENED,
     /** WebView dimatikan hemat RAM; sesi profil tetap tersimpan. */
-    var sleeping: Boolean = false
+    var sleeping: Boolean = false,
+    /** Dipin: tampil paling atas, tidak pindah akun. */
+    var pinned: Boolean = false
 )
 
 /** Profil VPN: metadata aman untuk UI. Isi .conf tidak ada di sini. */
@@ -61,7 +63,8 @@ class Store(context: Context) {
                     SessionStatus.entries.firstOrNull {
                         it.name == o.optString("sessionStatus", "")
                     } ?: SessionStatus.NOT_OPENED,
-                    o.optBoolean("sleeping", false)
+                    o.optBoolean("sleeping", false),
+                    o.optBoolean("pinned", false)
                 )
             }
         } catch (e: Exception) {
@@ -81,6 +84,7 @@ class Store(context: Context) {
                     .put("lastActiveMs", a.lastActiveMs)
                     .put("sessionStatus", a.sessionStatus.name)
                     .put("sleeping", a.sleeping)
+                    .put("pinned", a.pinned)
             )
         }
         prefs.edit().putString(KEY_ACCOUNTS, arr.toString()).apply()
@@ -89,6 +93,11 @@ class Store(context: Context) {
     var activeAccountId: String?
         get() = prefs.getString(KEY_ACTIVE_ACCOUNT, null)
         set(value) = prefs.edit().putString(KEY_ACTIVE_ACCOUNT, value).apply()
+
+    /** Label bebas di heading dashboard (pengganti angka clone). */
+    var headingLabel: String?
+        get() = prefs.getString(KEY_HEADING_LABEL, null)
+        set(value) = prefs.edit().putString(KEY_HEADING_LABEL, value).apply()
 
     // ---------- cookie sesi impor (terenkripsi per akun) ----------
     // Nilai cookie tidak pernah ke SharedPreferences/log/UI. File
@@ -419,6 +428,7 @@ class Store(context: Context) {
         private const val KEY_ALIAS = "musedeck-conf-key"
         private const val KEY_ACCOUNTS = "accounts"
         private const val KEY_ACTIVE_ACCOUNT = "activeAccountId"
+        private const val KEY_HEADING_LABEL = "heading_label"
         private const val KEY_PROFILES = "profiles"
         private const val KEY_SELECTED_PROFILE = "selectedProfileId"
         private const val KEY_VPN_DESIRED = "vpnDesiredOn"

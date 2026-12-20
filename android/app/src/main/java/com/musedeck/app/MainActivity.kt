@@ -820,24 +820,52 @@ class MainActivity : AppCompatActivity() {
         // ---- Dashboard Beranda (isi sidebar lama) ----
         val dashboardContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(16), dp(14), dp(24))
+            setPadding(dp(12), dp(10), dp(12), dp(16))
             setBackgroundColor(canvas)
         }
         val heading = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        heading.addView(label("M", 22f, bold = true, color = Color.WHITE).apply {
-            gravity = Gravity.CENTER
-            background = roundedBg(accent, 14)
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+        heading.addView(ImageView(this).apply {
+            setImageResource(R.drawable.logo_app)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            contentDescription = "Logo Muse Switcher"
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
         })
         val headingText = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                .apply { marginStart = dp(12) }
+                .apply { marginStart = dp(10) }
         }
-        headingText.addView(label("Muse Switcher \u00b7 $cloneLabel", 21f, bold = true))
+        val headingTitle = label(
+            "Muse Switcher \u00b7 ${store.headingLabel?.takeIf { it.isNotBlank() } ?: cloneLabel} \u270e",
+            19f, bold = true
+        ).apply {
+            isClickable = true; isFocusable = true
+            contentDescription = s(
+                "Judul dashboard, ketuk untuk ganti label",
+                "Dashboard title, tap to change the label"
+            )
+            setOnClickListener {
+                val input = EditText(this@MainActivity).apply {
+                    setText(store.headingLabel?.takeIf { it.isNotBlank() } ?: cloneLabel)
+                    setSelection(text.length)
+                    hint = s("Label bebas, mis. 1 / YT / Affiliate", "Free label, e.g. 1 / YT / Affiliate")
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle(s("Ganti label heading", "Change heading label"))
+                    .setView(input)
+                    .setPositiveButton(s("Simpan", "Save")) { _, _ ->
+                        val v = input.text.toString().trim()
+                        store.headingLabel = v.ifBlank { null }
+                        text = "Muse Switcher \u00b7 ${v.ifBlank { cloneLabel }} \u270e"
+                    }
+                    .setNegativeButton(s("Batal", "Cancel"), null)
+                    .show()
+            }
+        }
+        headingText.addView(headingTitle)
         dashboardSubtitle = label("", 13f, color = inkSecondary)
         headingText.addView(dashboardSubtitle)
         heading.addView(headingText)
@@ -916,37 +944,98 @@ class MainActivity : AppCompatActivity() {
             settingsSection.addView(dashboardRow(text) { closeDashboard(); action() })
         }
 
-        // Bawah dashboard: switch Dark|Light, Proxy/VPN, Pengaturan, Repo.
-        val themeRow = LinearLayout(this).apply {
+        // Bawah dashboard: toggle tema geser (kiri bulan sabit 3D =
+        // Dark, kanan matahari 3D = Light), lalu grid menu kecil
+        // Proxy/VPN | Pengaturan | Repo sejajar.
+        val themeTrack = FrameLayout(this).apply {
+            background = roundedBg(card, 22, hairline)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(44))
+                .apply { topMargin = dp(12) }
+            contentDescription = s(
+                "Toggle tema: kiri Dark bulan sabit, kanan Light matahari",
+                "Theme toggle: left Dark crescent moon, right Light sun"
+            )
+            isClickable = true; isFocusable = true
+        }
+        // Thumb geser: kiri saat Dark, kanan saat Light.
+        themeTrack.addView(View(this).apply {
+            background = roundedBg(accent, 20)
+            layoutParams = FrameLayout.LayoutParams(dp(64), dp(36)).apply {
+                gravity = (if (night) Gravity.START else Gravity.END) or Gravity.CENTER_VERTICAL
+                marginStart = dp(4); marginEnd = dp(4)
+            }
+        })
+        themeTrack.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_theme_moon)
+            layoutParams = FrameLayout.LayoutParams(dp(32), dp(32)).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                marginStart = dp(20)
+            }
+        })
+        themeTrack.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_theme_sun)
+            layoutParams = FrameLayout.LayoutParams(dp(32), dp(32)).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                marginEnd = dp(20)
+            }
+        })
+        themeTrack.addView(label("Dark", 13f, bold = true,
+            color = if (night) Color.WHITE else inkSecondary).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                marginStart = dp(58)
+            }
+        })
+        themeTrack.addView(label("Light", 13f, bold = true,
+            color = if (!night) Color.WHITE else inkSecondary).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                marginEnd = dp(58)
+            }
+        })
+        themeTrack.setOnTouchListener { v, e ->
+            if (e.action == android.view.MotionEvent.ACTION_UP) {
+                val dark = e.x < v.width / 2f
+                AppCompatDelegate.setDefaultNightMode(
+                    if (dark) AppCompatDelegate.MODE_NIGHT_YES
+                    else AppCompatDelegate.MODE_NIGHT_NO)
+                v.performClick()
+            }
+            true
+        }
+        dashboardContent.addView(themeTrack)
+        val menuGrid = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = roundedBg(card, 18, hairline)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = dp(18) }
+                .apply { topMargin = dp(5) }
         }
-        fun themeBtn(text: String, dark: Boolean) = smallButton(text) {
-            AppCompatDelegate.setDefaultNightMode(
-                if (dark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO)
-        }.apply {
-            val active = night == dark
-            setTextColor(if (active) Color.WHITE else inkSecondary)
-            background = roundedBg(if (active) accent else Color.TRANSPARENT, 14)
-            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
-        }
-        themeRow.addView(themeBtn("\u263e Dark", true))
-        themeRow.addView(themeBtn("\u2600 Light", false))
-        dashboardContent.addView(themeRow)
-        dashboardContent.addView(dashboardMenuButton("Proxy/VPN") {
+        fun menuCell(text: String, last: Boolean = false, action: () -> Unit) =
+            smallButton(text, action).apply {
+                textSize = 13f
+                setTextColor(accent)
+                background = roundedBg(card, 14, hairline)
+                minHeight = dp(44)
+                setPadding(dp(2), dp(4), dp(2), dp(4))
+                layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f)
+                    .apply { if (!last) marginEnd = dp(6) }
+            }
+        menuGrid.addView(menuCell("Proxy/VPN") {
             vpnSection.visibility = if (vpnSection.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             updateManageProfilesLabel()
         })
-        dashboardContent.addView(vpnSection)
-        dashboardContent.addView(dashboardMenuButton("\u2699 Pengaturan") {
+        menuGrid.addView(menuCell("\u2699 Pengaturan") {
             settingsSection.visibility = if (settingsSection.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         })
+        menuGrid.addView(menuCell("Repo", last = true) { repoDialog() })
+        dashboardContent.addView(menuGrid)
+        dashboardContent.addView(vpnSection)
         dashboardContent.addView(settingsSection)
-        dashboardContent.addView(dashboardMenuButton("Repo") { repoDialog() })
 
         dashboardScroll = ScrollView(this).apply {
             setBackgroundColor(canvas)
@@ -1002,18 +1091,6 @@ class MainActivity : AppCompatActivity() {
             ).apply { topMargin = dp(6) }
         }
 
-    private fun dashboardMenuButton(text: String, action: () -> Unit): Button =
-        smallButton(text, action).apply {
-            gravity = Gravity.CENTER
-            textSize = 16f
-            setTextColor(accent)
-            background = roundedBg(card, 18, hairline)
-            minHeight = dp(56)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = dp(10) }
-        }
-
     private fun repoDialog() {
         val sb = StringBuilder()
         for (a in accounts) {
@@ -1040,18 +1117,18 @@ class MainActivity : AppCompatActivity() {
                 .apply { topMargin = dp(8) }
         }
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        head.addView(label(title, 13f, bold = true).apply {
+        head.addView(label(title, 11f, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         head.addView(label(
             if (remaining == null) "belum kebaca" else "Sisa $remaining%",
-            13f, bold = true,
+            11f, bold = true,
             color = if (remaining != null && remaining <= 15) danger else inkSecondary))
         col.addView(head)
         val track = FrameLayout(this).apply {
             background = roundedBg(Color.argb(46, 120, 120, 128), 4)
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(7)).apply { topMargin = dp(4) }
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(5)).apply { topMargin = dp(2) }
         }
         if (remaining != null) {
             val used = (100 - remaining).coerceIn(0, 100)
@@ -1060,7 +1137,7 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT)
             }.also { v ->
                 track.post {
-                    val w = (track.width * used / 100f).toInt().coerceAtLeast(dp(7))
+                    val w = (track.width * used / 100f).toInt().coerceAtLeast(dp(5))
                     v.layoutParams = FrameLayout.LayoutParams(w, ViewGroup.LayoutParams.MATCH_PARENT)
                 }
             })
@@ -1138,20 +1215,20 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = dp(16); bottomMargin = dp(12) }
+                .apply { topMargin = dp(10); bottomMargin = dp(8) }
         }
         val add = addAccountButton(); addAccountBtn = add
         topRow.addView(add)
         topRow.addView(smallButton("\u2601 Impor") {
             closeDashboard(); importLauncher.launch(arrayOf("*/*"))
         }.apply {
-            textSize = 16f; minHeight = dp(56)
-            background = roundedBg(card, 28, hairline)
-            layoutParams = LinearLayout.LayoutParams(0, dp(56), 0.8f)
+            textSize = 14f; minHeight = dp(44)
+            background = roundedBg(card, 22, hairline)
+            layoutParams = LinearLayout.LayoutParams(0, dp(44), 0.8f)
                 .apply { marginStart = dp(10) }
         })
         container.addView(topRow)
-        for (account in accounts) container.addView(accountRow(account))
+        for (account in accounts.sortedByDescending { it.pinned }) container.addView(accountRow(account))
         accountArea.addView(container)
         updateActiveAccountLabel()
     }
@@ -1192,7 +1269,7 @@ class MainActivity : AppCompatActivity() {
         }
         val palette = listOf("#7d9db3", "#b07a4a", "#5da24a", "#8a5fc0", "#c05a7a", "#4a9db0")
         var popupRef: PopupWindow? = null
-        for ((index, account) in accounts.withIndex()) {
+        for ((index, account) in accounts.sortedByDescending { it.pinned }.withIndex()) {
             val selected = account.id == activeAccountId
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1317,12 +1394,12 @@ class MainActivity : AppCompatActivity() {
             closeDashboard()
             addAccountDialog()
         }
-        add.textSize = 16f
+        add.textSize = 14f
         add.setTextColor(Color.WHITE)
-        add.background = roundedBg(accent, 28)
-        add.minHeight = dp(56)
-        add.setPadding(dp(16), dp(6), dp(16), dp(6))
-        add.layoutParams = LinearLayout.LayoutParams(0, dp(56), 1.2f)
+        add.background = roundedBg(accent, 22)
+        add.minHeight = dp(44)
+        add.setPadding(dp(12), dp(4), dp(12), dp(4))
+        add.layoutParams = LinearLayout.LayoutParams(0, dp(44), 1.2f)
         add.isEnabled = multiProfileSupported
         add.alpha = if (multiProfileSupported) 1f else 0.4f
         return add
@@ -1335,12 +1412,12 @@ class MainActivity : AppCompatActivity() {
         val bonus = if (u != null && u.has("extraRemainingPercent")) u.optInt("extraRemainingPercent") else null
         val cardView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(card, 18, if (selected) accent else hairline)
-            setPadding(dp(14), dp(12), dp(14), dp(10))
+            background = roundedBg(card, 14, if (selected) accent else hairline)
+            setPadding(dp(10), dp(8), dp(6), dp(8))
             isClickable = true; isFocusable = true
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { bottomMargin = dp(10) }
+                .apply { bottomMargin = dp(6) }
             setOnClickListener { switchAccount(account.id) }
         }
         val head = LinearLayout(this).apply {
@@ -1356,14 +1433,14 @@ class MainActivity : AppCompatActivity() {
         if (bmp != null) {
             head.addView(ImageView(this).apply {
                 setImageBitmap(bmp); scaleType = ImageView.ScaleType.CENTER_CROP
-                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
             })
         } else {
             head.addView(label(account.name.trim().firstOrNull()?.uppercase() ?: "A",
-                18f, bold = true, color = Color.WHITE).apply {
+                15f, bold = true, color = Color.WHITE).apply {
                 gravity = Gravity.CENTER
-                background = roundedBg(accent, 12)
-                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+                background = roundedBg(accent, 10)
+                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
             })
         }
         val main = LinearLayout(this).apply {
@@ -1371,8 +1448,12 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 .apply { marginStart = dp(12) }
         }
-        main.addView(label(account.name, 17f, bold = true).apply {
-            isSingleLine = false; maxLines = 2; ellipsize = null
+        main.addView(label(
+            (if (account.pinned) "\ud83d\udccc " else "") + account.name,
+            15f, bold = true
+        ).apply {
+            isSingleLine = true; maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
         })
         val reset = u?.optString("resetText")?.takeIf { it.isNotBlank() }
         main.addView(label(
@@ -1381,28 +1462,53 @@ class MainActivity : AppCompatActivity() {
                 reset,
                 if (weekly == null) sessionStatusLabel(account.sessionStatus, uiLang) else null
             ).joinToString(" \u00b7 "),
-            13f, color = inkSecondary).apply {
-            isSingleLine = false; maxLines = 2; ellipsize = null
+            12f, color = inkSecondary).apply {
+            isSingleLine = true; maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
         })
         head.addView(main)
+        // Aksi sebaris kepala kartu (padat): pin/edit/hapus TIDAK
+        // pernah pindah akun; hanya badan kartu yang pindah.
+        fun act(text: String, color: Int, desc: String, fn: () -> Unit) =
+            smallButton(text, fn).apply {
+                textSize = 15f; setTextColor(color)
+                background = roundedBg(Color.TRANSPARENT, 10)
+                minWidth = dp(40); minimumWidth = dp(40); minHeight = dp(40)
+                setPadding(dp(2), dp(2), dp(2), dp(2))
+                contentDescription = desc
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            }
+        head.addView(act("\ud83d\udccc", inkSecondary,
+            if (account.pinned) s("Lepas pin ${account.name}", "Unpin ${account.name}")
+            else s("Pin ${account.name} ke atas", "Pin ${account.name} to top")
+        ) {
+            account.pinned = !account.pinned
+            store.saveAccounts(accounts)
+            renderAccounts()
+            toast(
+                if (account.pinned) s("${account.name} dipin ke atas.", "${account.name} pinned to top.")
+                else s("Pin ${account.name} dilepas.", "${account.name} unpinned.")
+            )
+        }.apply { alpha = if (account.pinned) 1f else 0.35f })
+        head.addView(act("\u270e", inkSecondary,
+            s("Edit ${account.name}", "Edit ${account.name}")
+        ) { accountMenuDialog(account) })
+        head.addView(act("\ud83d\uddd1", danger,
+            s("Hapus ${account.name}", "Delete ${account.name}")
+        ) {
+            AlertDialog.Builder(this)
+                .setTitle(s("Hapus akun?", "Delete account?"))
+                .setMessage(s(
+                    "${account.name} dan sesinya dihapus dari aplikasi ini.",
+                    "${account.name} and its session are removed from this app."
+                ))
+                .setPositiveButton(s("Hapus", "Delete")) { _, _ -> deleteAccount(account) }
+                .setNegativeButton(s("Batal", "Cancel"), null)
+                .show()
+        })
         cardView.addView(head)
         cardView.addView(usageBar("Weekly", weekly))
         cardView.addView(usageBar("Bonus", bonus))
-        val actions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = dp(6) }
-        }
-        fun act(text: String, color: Int, fn: () -> Unit) = smallButton(text, fn).apply {
-            textSize = 17f; setTextColor(color)
-            background = roundedBg(Color.TRANSPARENT, 12)
-            minWidth = dp(52); minimumWidth = dp(52); minHeight = dp(48)
-        }
-        actions.addView(act("\ud83d\udccc", inkSecondary) { switchAccount(account.id) })
-        actions.addView(act("\u270e", inkSecondary) { accountMenuDialog(account) })
-        actions.addView(act("\ud83d\uddd1", danger) { deleteAccount(account) })
-        cardView.addView(actions)
         return cardView
     }
 
@@ -3713,7 +3819,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun accountMenuDialog(account: Account? = accounts.firstOrNull { it.id == activeAccountId }) {
         if (account == null) return
-        closeDashboard()
+        // Edit tidak pindah akun dan tidak menutup dashboard.
         val index = accounts.indexOfFirst { it.id == account.id }
         val items = mutableListOf(
             s("Info akun", "Account info"),
