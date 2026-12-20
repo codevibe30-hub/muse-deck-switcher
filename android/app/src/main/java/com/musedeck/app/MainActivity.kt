@@ -921,9 +921,9 @@ class MainActivity : AppCompatActivity() {
         }
         vpnSection.addView(vpnSwitch)
         vpnSection.addView(dashboardRow("Impor file .conf") {
-            closeDashboard(); importLauncher.launch(arrayOf("*/*"))
+            importLauncher.launch(arrayOf("*/*"))
         })
-        manageProfilesButton = dashboardRow("") { closeDashboard(); manageProfilesDialog() }
+        manageProfilesButton = dashboardRow("") { manageProfilesDialog() }
         vpnSection.addView(manageProfilesButton)
         vpnSection.addView(label(
             "Android hanya mengizinkan satu VPN aktif; VPN ini menggantikan VPN aplikasi lain selama menyala, dan hanya trafik aplikasi ini yang masuk tunnel.",
@@ -944,7 +944,7 @@ class MainActivity : AppCompatActivity() {
             "Notifikasi" to { notificationsDialog() }
         )
         for ((text, action) in settingsRows) {
-            settingsSection.addView(dashboardRow(text) { closeDashboard(); action() })
+            settingsSection.addView(dashboardRow(text) { action() })
         }
 
         // Bawah dashboard: switch Dark|Light, lalu grid menu kecil
@@ -1180,7 +1180,7 @@ class MainActivity : AppCompatActivity() {
         val add = addAccountButton(); addAccountBtn = add
         topRow.addView(add)
         topRow.addView(smallButton("\u2601 Impor") {
-            closeDashboard(); importLauncher.launch(arrayOf("*/*"))
+            importLauncher.launch(arrayOf("*/*"))
         }.apply {
             textSize = 14f; minHeight = dp(44)
             background = roundedBg(card, 22, hairline)
@@ -1351,7 +1351,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun addAccountButton(): Button {
         val add = smallButton(s("+ Tambah akun", "+ Add account")) {
-            closeDashboard()
             addAccountDialog()
         }
         add.textSize = 14f
@@ -2365,6 +2364,17 @@ class MainActivity : AppCompatActivity() {
      * with light-mode text (unreadable account rows).
      */
     private fun rebuildUiPreservingWebViews() {
+        // Dashboard yang sedang terbuka harus tetap terbuka sesudah
+        // rebuild (mis. tap tema Dark|Light di dashboard): buildUi()
+        // melahirkan dashboardScroll baru yang GONE, jadi tanpa ini
+        // pengguna terlempar masuk halaman akun padahal cuma ganti tema.
+        val wasDashboardOpen = dashboardOpen
+        val dashboardScrollY =
+            if (::dashboardScroll.isInitialized) dashboardScroll.scrollY else 0
+        val wasVpnOpen = ::vpnSection.isInitialized &&
+            vpnSection.visibility == View.VISIBLE
+        val wasSettingsOpen = ::settingsSection.isInitialized &&
+            settingsSection.visibility == View.VISIBLE
         popupDialog?.dismiss()
         clearTourHighlight()
         tourOverlay = null
@@ -2376,6 +2386,17 @@ class MainActivity : AppCompatActivity() {
         renderAccounts()
         activeAccountId?.let { showAccount(it, loadHome = false) }
         renderState()
+        if (wasDashboardOpen) {
+            if (wasVpnOpen) {
+                vpnSection.visibility = View.VISIBLE
+                updateManageProfilesLabel()
+            }
+            if (wasSettingsOpen) settingsSection.visibility = View.VISIBLE
+            openDashboard()
+            // Kembalikan posisi scroll (openDashboard mulai dari atas),
+            // supaya switch tema tetap di depan mata sesudah rebuild.
+            dashboardScroll.post { dashboardScroll.scrollTo(0, dashboardScrollY) }
+        }
     }
 
     private var lastNightMode: Boolean? = null
