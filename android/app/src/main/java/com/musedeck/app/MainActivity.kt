@@ -167,8 +167,20 @@ class MainActivity : AppCompatActivity() {
     private var dashboardSubtitle: TextView? = null
     // Usage per akun dari bridge Muse Switcher kita (muse_bridge.js):
     // remainingPercent weekly, extraRemainingPercent bonus, resetText.
+    // v1.0.7: dimuat dari cache persisten Store saat start dan ditulis
+    // balik tiap laporan bridge, jadi dashboard langsung menampilkan
+    // avatar/Weekly/Bonus terakhir tanpa harus membuka akunnya dulu.
     private val usageByAccount = mutableMapOf<String, JSONObject>()
     private val avatarByAccount = mutableMapOf<String, String>()
+    private val profileUpdatedAtMs = mutableMapOf<String, Long>()
+    // Refresh latar dashboard: satu WebView tersembunyi bergiliran
+    // untuk akun login yang cache-nya basi/belum ada. Akun aktif dan
+    // dashboard tidak pernah diganggu; sesi/cookie tidak disentuh.
+    private val bgRefreshQueue = ArrayDeque<String>()
+    private var bgRefreshWebView: WebView? = null
+    private var bgRefreshAccountId: String? = null
+    private var bgRefreshQuotaSeen = false
+    private var lastBgSweepMs = 0L
     private val cloneLabel: String
         get() = when {
             packageName.endsWith("2") -> "2"
@@ -442,6 +454,7 @@ class MainActivity : AppCompatActivity() {
         activeAccountId = store.activeAccountId?.takeIf { id -> accounts.any { it.id == id } }
             ?: accounts.firstOrNull()?.id
         profiles = store.loadProfiles()
+        loadProfileCaches()
 
         if (!store.onboardingTourDone) store.onboardingTourDone = true
         startMainUi()
@@ -1123,12 +1136,115 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Muat cache avatar/usage semua akun dari disk (sekali saat start). */
+    private fun loadProfileCaches() {
+        for (account in accounts) {
+            val cache = store.loadProfileCache(account.id) ?: continue
+            if (cache.avatar.isNotBlank()) avatarByAccount[account.id] = cache.avatar
+            cache.usageJson?.let { raw ->
+                try {
+                    usageByAccount[account.id] = JSONObject(raw)
+                } catch (e: Exception) { }
+            }
+            if (cache.updatedAtMs > 0L) {
+                profileUpdatedAtMs[account.id] = cache.updatedAtMs
+            }
+        }
+    }
+
+    /** Tulis balik cache akun ini (merge di Store, tidak pernah reset). */
+    private fun persistProfileCache(accountId: String) {
+        profileUpdatedAtMs[accountId] = System.currentTimeMillis()
+        val avatar = avatarByAccount[accountId]
+        val usage = usageByAccount[accountId]
+        io.execute { store.saveProfileCache(accountId, avatar, usage) }
+    }
+
+    /**
+     * Refresh latar saat dashboard dibuka: akun yang sudah login tapi
+     * WebView-nya belum pernah dibuat di proses ini (habis restart)
+     * dimuat satu per satu di WebView tersembunyi supaya bridge bisa
+     * melaporkan avatar/usage terbaru. Tidak mengganti akun aktif,
+     * tidak menutup dashboard, tidak login/logout, cookie/sesi profil
+     * yang sama dipakai apa adanya. Akun tidur dihormati (hemat RAM),
+     * akun yang WebView-nya sudah hidup bridge-nya jalan sendiri.
+     * Gagal/timeout = cache lama tetap tampil, tidak balik kosong.
+     */
+    private fun refreshProfilesInBackground() {
+        if (testNoHome || vpnState.blocked) return
+        if (bgRefreshAccountId != null || bgRefreshQueue.isNotEmpty()) return
+        val now = System.currentTimeMillis()
+        if (now - lastBgSweepMs < 5 * 60_000L) return
+        val staleBefore = now - 10 * 60_000L
+        val candidates = accounts.filter { account ->
+            account.id != activeAccountId &&
+                !account.sleeping &&
+                account.sessionStatus == SessionStatus.MUSE_LOADED &&
+                !webViews.containsKey(account.id) &&
+                (profileUpdatedAtMs[account.id] ?: 0L) < staleBefore
+        }
+        if (candidates.isEmpty()) return
+        lastBgSweepMs = now
+        bgRefreshQueue.addAll(candidates.map { it.id })
+        nextBackgroundRefresh()
+    }
+
+    private fun nextBackgroundRefresh() {
+        if (bgRefreshAccountId != null) return
+        if (vpnState.blocked) {
+            bgRefreshQueue.clear()
+            return
+        }
+        val id = bgRefreshQueue.removeFirstOrNull() ?: return
+        val account = accounts.firstOrNull { it.id == id }
+        if (account == null || account.sleeping || id == activeAccountId ||
+            webViews.containsKey(id)
+        ) {
+            nextBackgroundRefresh()
+            return
+        }
+        bgRefreshAccountId = id
+        bgRefreshQuotaSeen = false
+        val web = createWebView(id)
+        web.visibility = View.INVISIBLE
+        bgRefreshWebView = web
+        if (::webContainer.isInitialized) {
+            webContainer.addView(
+                web, 0,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            blockedOverlay.bringToFront()
+        }
+        web.loadUrl(HOME_URL)
+        // Batas per akun: lewat ini lanjut akun berikutnya, cache
+        // lama akun ini tetap tampil apa adanya.
+        mainHandler.postDelayed({ finishBackgroundRefresh(id) }, 25_000L)
+    }
+
+    private fun finishBackgroundRefresh(id: String) {
+        if (bgRefreshAccountId != id) return
+        bgRefreshAccountId = null
+        bgRefreshWebView?.let { web ->
+            (web.parent as? ViewGroup)?.removeView(web)
+            web.stopLoading()
+            web.destroy()
+        }
+        bgRefreshWebView = null
+        flushCookies()
+        renderAccounts()
+        nextBackgroundRefresh()
+    }
+
     private fun openDashboard() {
         if (!::dashboardScroll.isInitialized) return
         // Selalu mulai dari atas (daftar akun dulu), bukan sisa
         // scroll tour/pengaturan sebelumnya.
         dashboardScroll.scrollTo(0, 0)
         updateManageProfilesLabel()
+        renderAccounts()
         dashboardOpen = true
         dashboardScroll.visibility = View.VISIBLE
         if (::webContainer.isInitialized) webContainer.visibility = View.GONE
@@ -1136,6 +1252,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             background = roundedBg(accent, 12)
         }
+        refreshProfilesInBackground()
     }
 
     private fun closeDashboard() {
@@ -1415,10 +1532,18 @@ class MainActivity : AppCompatActivity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
         val reset = u?.optString("resetText")?.takeIf { it.isNotBlank() }
+        // Cache lama tetap ditampilkan, tapi jujur ditandai supaya
+        // tidak dikira angka detik ini.
+        val cacheAgeMs = System.currentTimeMillis() -
+            (profileUpdatedAtMs[account.id] ?: 0L)
+        val staleLabel = if (weekly != null && cacheAgeMs > 10 * 60_000L) {
+            s("data terakhir", "last data")
+        } else null
         main.addView(label(
             listOfNotNull(
                 weekly?.let { "Sisa $it%" },
                 reset,
+                staleLabel,
                 if (weekly == null) sessionStatusLabel(account.sessionStatus, uiLang) else null
             ).joinToString(" \u00b7 "),
             12f, color = inkSecondary).apply {
@@ -2842,20 +2967,35 @@ class MainActivity : AppCompatActivity() {
             try {
                 val obj = JSONObject(json)
                 mainHandler.post {
+                    // Merge, bukan timpa: laporan parsial (mis. tanpa
+                    // bonus) tidak menghapus nilai lama yang kebaca.
                     val prev = usageByAccount[accountId]
                     if (prev != null) {
-                        for (k in listOf("installedNames")) {
-                            if (!obj.has(k) && prev.has(k)) obj.put(k, prev.get(k))
+                        val keys = prev.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            if (!obj.has(k)) obj.put(k, prev.get(k))
                         }
                     }
                     usageByAccount[accountId] = obj
+                    persistProfileCache(accountId)
                     renderAccounts()
+                    if (bgRefreshAccountId == accountId && !bgRefreshQuotaSeen) {
+                        bgRefreshQuotaSeen = true
+                        // Jeda singkat memberi avatar kesempatan ikut
+                        // dilaporkan sebelum WebView latar ditutup.
+                        mainHandler.postDelayed(
+                            { finishBackgroundRefresh(accountId) }, 2_500L
+                        )
+                    }
                 }
             } catch (e: Exception) { }
         }
         @JavascriptInterface fun reportIdentity(avatar: String, email: String) {
             if (avatar.isNotBlank()) mainHandler.post {
-                avatarByAccount[accountId] = avatar; renderAccounts()
+                avatarByAccount[accountId] = avatar
+                persistProfileCache(accountId)
+                renderAccounts()
             }
         }
         @JavascriptInterface fun reportStatus(a: String, b: String) {}
@@ -2869,6 +3009,7 @@ class MainActivity : AppCompatActivity() {
                     val obj = usageByAccount[accountId] ?: JSONObject()
                     obj.put("installedNames", arr)
                     usageByAccount[accountId] = obj
+                    persistProfileCache(accountId)
                 }
             } catch (e: Exception) { }
         }
@@ -2885,6 +3026,7 @@ class MainActivity : AppCompatActivity() {
                             val obj = usageByAccount[accountId] ?: JSONObject()
                             obj.put("installedNames", arr)
                             usageByAccount[accountId] = obj
+                            persistProfileCache(accountId)
                         }
                     }
                 }
@@ -3745,6 +3887,10 @@ class MainActivity : AppCompatActivity() {
     private fun stopAllLoading() {
         for (web in webViews.values) web.stopLoading()
         popupWebView?.stopLoading()
+        // Fail-closed juga untuk refresh latar: berhenti total,
+        // cache lama tetap tampil.
+        bgRefreshQueue.clear()
+        bgRefreshAccountId?.let { finishBackgroundRefresh(it) }
     }
 
     // ---------------- Dialog akun & profil ----------------
@@ -4235,6 +4381,12 @@ class MainActivity : AppCompatActivity() {
         }
         store.clearMediaDecisionsForAccount(account.id)
         store.deleteAccountCookies(account.id)
+        store.deleteProfileCache(account.id)
+        usageByAccount.remove(account.id)
+        avatarByAccount.remove(account.id)
+        profileUpdatedAtMs.remove(account.id)
+        if (bgRefreshAccountId == account.id) finishBackgroundRefresh(account.id)
+        bgRefreshQueue.removeAll { it == account.id }
         accounts.removeAll { it.id == account.id }
         if (accounts.isEmpty()) {
             accounts.add(Account(UUID.randomUUID().toString(), s("Akun 1", "Account 1")))

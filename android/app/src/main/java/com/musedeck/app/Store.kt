@@ -45,6 +45,8 @@ class Store(context: Context) {
     private val prefs = appContext.getSharedPreferences("musedeck", Context.MODE_PRIVATE)
     private val profilesDir = File(appContext.filesDir, "profiles").apply { mkdirs() }
     private val cookiesDir = File(appContext.filesDir, "cookies").apply { mkdirs() }
+    private val profileCacheDir =
+        File(appContext.filesDir, "profile-cache").apply { mkdirs() }
 
     // ---------- akun ----------
     fun loadAccounts(): MutableList<Account> {
@@ -134,6 +136,87 @@ class Store(context: Context) {
 
     fun deleteAccountCookies(accountId: String) {
         cookieFile(accountId).delete()
+    }
+
+    // ---------- cache profil dashboard (avatar + usage per akun) ----------
+    // Akar bug v1.0.6: avatar/Weekly/Bonus hanya hidup di memori
+    // MainActivity, jadi restart app / akun belum dibuka = "belum
+    // kebaca" lagi padahal sudah login. Cache ini file per akun di
+    // filesDir: selamat dari restart, ganti akun, dan install-over
+    // update (data aplikasi tidak dihapus installer). Isinya hanya
+    // avatar data-URL kecil + angka usage, tanpa cookie/sesi.
+
+    data class ProfileCache(
+        val avatar: String,
+        val usageJson: String?,
+        val updatedAtMs: Long
+    )
+
+    private fun profileCacheFile(accountId: String): File {
+        val safe = accountId.replace(Regex("[^A-Za-z0-9-]"), "")
+        return File(profileCacheDir, "$safe.json")
+    }
+
+    fun loadProfileCache(accountId: String): ProfileCache? {
+        val file = profileCacheFile(accountId)
+        if (!file.exists()) return null
+        return try {
+            val o = JSONObject(file.readText())
+            ProfileCache(
+                avatar = o.optString("avatar", ""),
+                usageJson = o.optJSONObject("usage")?.toString(),
+                updatedAtMs = o.optLong("updatedAtMs", 0L)
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Simpan cache dengan MERGE: laporan parsial (mis. quota tanpa
+     * bonus, atau avatar kosong) tidak pernah menghapus nilai lama
+     * yang sudah kebaca. Tulis atomik tmp+rename supaya file tidak
+     * rusak bila proses mati di tengah tulis.
+     */
+    fun saveProfileCache(accountId: String, avatar: String?, usage: JSONObject?) {
+        try {
+            val prev = loadProfileCache(accountId)
+            val mergedUsage = try {
+                val base = prev?.usageJson?.let { JSONObject(it) } ?: JSONObject()
+                if (usage != null) {
+                    val keys = usage.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        base.put(k, usage.get(k))
+                    }
+                }
+                base
+            } catch (e: Exception) {
+                usage ?: JSONObject()
+            }
+            val nextAvatar = when {
+                !avatar.isNullOrBlank() && avatar.length <= MAX_AVATAR_CHARS -> avatar
+                else -> prev?.avatar ?: ""
+            }
+            val out = JSONObject()
+                .put("avatar", nextAvatar)
+                .put("usage", mergedUsage)
+                .put("updatedAtMs", System.currentTimeMillis())
+            val file = profileCacheFile(accountId)
+            val tmp = File(profileCacheDir, file.name + ".tmp")
+            tmp.writeText(out.toString())
+            if (!tmp.renameTo(file)) {
+                file.writeText(out.toString())
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            // Cache gagal tulis bukan alasan crash; nilai di memori
+            // tetap tampil untuk sesi ini.
+        }
+    }
+
+    fun deleteProfileCache(accountId: String) {
+        profileCacheFile(accountId).delete()
     }
 
     // ---------- profil VPN ----------
@@ -425,6 +508,8 @@ class Store(context: Context) {
     }
 
     companion object {
+        // Avatar bridge 128px; batas longgar anti file bengkak.
+        private const val MAX_AVATAR_CHARS = 512 * 1024
         private const val KEY_ALIAS = "musedeck-conf-key"
         private const val KEY_ACCOUNTS = "accounts"
         private const val KEY_ACTIVE_ACCOUNT = "activeAccountId"
