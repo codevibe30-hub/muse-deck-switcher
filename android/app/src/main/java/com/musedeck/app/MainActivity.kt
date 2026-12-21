@@ -249,6 +249,80 @@ class MainActivity : AppCompatActivity() {
             if (strokeColor != null) setStroke(dp(1), strokeColor)
         }
 
+    /**
+     * Glassmorphism ala iOS Liquid Glass (perintah Baginda Raja
+     * 2026-12-21): permukaan kaca buram tembus pandang — gradien
+     * putih transparan, highlight tepi terang 1dp, sudut membulat
+     * besar. Tanpa blur backdrop per-frame (berat di dashboard 13
+     * akun); kesan buram dari gradien + translusensi di atas latar
+     * gradien dashboard. Alpha cukup pekat supaya teks tetap
+     * kontras di Dark maupun Light.
+     */
+    private fun glassBg(
+        radiusDp: Int,
+        selected: Boolean = false,
+        pekat: Boolean = false
+    ): GradientDrawable =
+        GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            // pekat: permukaan melayang di atas halaman WebView
+            // (bar bawah, popup) — lebih buram pekat supaya teks
+            // tetap terbaca di atas isi halaman apa pun.
+            if (night && pekat) intArrayOf(
+                Color.argb(215, 52, 58, 74),
+                Color.argb(198, 30, 33, 44)
+            ) else if (night) intArrayOf(
+                Color.argb(if (selected) 84 else 56, 255, 255, 255),
+                Color.argb(if (selected) 40 else 20, 255, 255, 255)
+            ) else intArrayOf(
+                Color.argb(
+                    when { pekat -> 238; selected -> 205; else -> 165 },
+                    255, 255, 255
+                ),
+                Color.argb(
+                    when { pekat -> 222; selected -> 130; else -> 96 },
+                    255, 255, 255
+                )
+            )
+        ).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setStroke(
+                dp(1),
+                when {
+                    selected -> accent
+                    night -> Color.argb(96, 255, 255, 255)
+                    else -> Color.argb(170, 255, 255, 255)
+                }
+            )
+        }
+
+    /** Kaca biru untuk aksi utama (Tambah akun, Beranda aktif). */
+    private fun glassAccentBg(radiusDp: Int): GradientDrawable =
+        GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(
+                Color.argb(225, 84, 156, 255),
+                Color.argb(200, 24, 104, 235)
+            )
+        ).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setStroke(dp(1), Color.argb(140, 255, 255, 255))
+        }
+
+    /** Latar gradien lembut dashboard supaya kaca terbaca tembus. */
+    private fun dashboardBg(): GradientDrawable = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        if (night) intArrayOf(
+            Color.parseColor("#101a33"), Color.parseColor("#05070d"),
+            Color.parseColor("#160f24")
+        ) else intArrayOf(
+            Color.parseColor("#f6e7d2"), Color.parseColor("#eef3ff"),
+            Color.parseColor("#f3e9f7")
+        )
+    )
+
     // ---------------- Activity result launchers ----------------
 
     private val vpnConsentLauncher =
@@ -653,7 +727,8 @@ class MainActivity : AppCompatActivity() {
             isAllCaps = false
             textSize = 15f
             setTextColor(accent)
-            background = roundedBg(fillControl, 12)
+            background = glassBg(18)
+            elevation = dp(2).toFloat()
             setPadding(dp(14), dp(8), dp(14), dp(8))
             minHeight = dp(48)
             minWidth = 0
@@ -798,6 +873,8 @@ class MainActivity : AppCompatActivity() {
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            background = glassBg(24, pekat = true)
+            elevation = dp(6).toFloat()
             setPadding(dp(12), dp(6), dp(12), dp(8))
         }
         fun navButton(text: String, desc: String, weight: Float, action: () -> Unit) =
@@ -837,7 +914,7 @@ class MainActivity : AppCompatActivity() {
         val dashboardContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(16))
-            setBackgroundColor(canvas)
+            background = dashboardBg()
         }
         val heading = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -964,7 +1041,7 @@ class MainActivity : AppCompatActivity() {
         // Proxy/VPN | Pengaturan | Repo sejajar.
         val themeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = roundedBg(card, 18, hairline)
+            background = glassBg(22)
             setPadding(dp(4), dp(4), dp(4), dp(4))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -976,7 +1053,7 @@ class MainActivity : AppCompatActivity() {
         }.apply {
             val active = night == dark
             setTextColor(if (active) Color.WHITE else inkSecondary)
-            background = roundedBg(if (active) accent else Color.TRANSPARENT, 14)
+            background = if (active) glassAccentBg(18) else glassBg(18)
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
         }
         themeRow.addView(themeBtn("\u263e Dark", true))
@@ -992,7 +1069,7 @@ class MainActivity : AppCompatActivity() {
             smallButton(text, action).apply {
                 textSize = 13f
                 setTextColor(accent)
-                background = roundedBg(card, 14, hairline)
+                background = glassBg(18)
                 minHeight = dp(44)
                 setPadding(dp(2), dp(4), dp(2), dp(4))
                 layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f)
@@ -1011,7 +1088,7 @@ class MainActivity : AppCompatActivity() {
         dashboardContent.addView(settingsSection)
 
         dashboardScroll = ScrollView(this).apply {
-            setBackgroundColor(canvas)
+            background = dashboardBg()
             isFillViewport = true
             visibility = View.GONE
             addView(dashboardContent)
@@ -1140,13 +1217,42 @@ class MainActivity : AppCompatActivity() {
     private fun loadProfileCaches() {
         for (account in accounts) {
             val cache = store.loadProfileCache(account.id) ?: continue
-            if (cache.avatar.isNotBlank()) avatarByAccount[account.id] = cache.avatar
+            // v1.0.8: avatar cache lama tidak dipercaya (bisa ikon
+            // spreadsheet/adegan acak). Tampil huruf awal sampai
+            // bridge ketat membaca avatar benar; paksa refresh
+            // latar dengan mengosongkan cap waktu profil.
+            val avatarDipercaya = cache.avatarTrusted && cache.avatar.isNotBlank()
+            if (avatarDipercaya) avatarByAccount[account.id] = cache.avatar
+            var usage: JSONObject? = null
             cache.usageJson?.let { raw ->
                 try {
-                    usageByAccount[account.id] = JSONObject(raw)
+                    usage = JSONObject(raw)
                 } catch (e: Exception) { }
             }
-            if (cache.updatedAtMs > 0L) {
+            // Migrasi Bonus sekali jalan: cache lama tanpa penanda
+            // bonusV108 berisi persen TERPAKAI yang ditampilkan
+            // sebagai sisa (kebalik). Balik sekali di sini, tandai,
+            // tulis balik. Avatar/Weekly/sesi tidak disentuh.
+            var migrasi = false
+            usage?.let { u ->
+                if (u.has("extraRemainingPercent") && u.optInt("bonusV108") != 1) {
+                    val mentah = u.optInt("extraRemainingPercent").coerceIn(0, 100)
+                    u.put("extraRemainingPercent", 100 - mentah)
+                    u.put("bonusV108", 1)
+                    migrasi = true
+                }
+            }
+            if (usage != null) usageByAccount[account.id] = usage
+            if (migrasi || !avatarDipercaya) {
+                val avatarSimpan = if (avatarDipercaya) cache.avatar else null
+                io.execute {
+                    store.saveProfileCache(
+                        account.id, avatarSimpan, usage,
+                        avatarTrusted = avatarDipercaya
+                    )
+                }
+            }
+            if (cache.updatedAtMs > 0L && avatarDipercaya) {
                 profileUpdatedAtMs[account.id] = cache.updatedAtMs
             }
         }
@@ -1157,7 +1263,13 @@ class MainActivity : AppCompatActivity() {
         profileUpdatedAtMs[accountId] = System.currentTimeMillis()
         val avatar = avatarByAccount[accountId]
         val usage = usageByAccount[accountId]
-        io.execute { store.saveProfileCache(accountId, avatar, usage) }
+        // Avatar di memori hanya berasal dari cache terpercaya
+        // atau laporan bridge ketat v1.0.8, jadi boleh ditandai
+        // terpercaya saat ditulis balik.
+        val trusted = !avatar.isNullOrBlank()
+        io.execute {
+            store.saveProfileCache(accountId, avatar, usage, avatarTrusted = trusted)
+        }
     }
 
     /**
@@ -1250,7 +1362,7 @@ class MainActivity : AppCompatActivity() {
         if (::webContainer.isInitialized) webContainer.visibility = View.GONE
         homeButton?.apply {
             setTextColor(Color.WHITE)
-            background = roundedBg(accent, 12)
+            background = glassAccentBg(18)
         }
         refreshProfilesInBackground()
     }
@@ -1264,7 +1376,7 @@ class MainActivity : AppCompatActivity() {
         if (::webContainer.isInitialized) webContainer.visibility = View.VISIBLE
         homeButton?.apply {
             setTextColor(accent)
-            background = roundedBg(fillControl, 12)
+            background = glassBg(18)
         }
     }
 
@@ -1300,7 +1412,7 @@ class MainActivity : AppCompatActivity() {
             importLauncher.launch(arrayOf("*/*"))
         }.apply {
             textSize = 14f; minHeight = dp(44)
-            background = roundedBg(card, 22, hairline)
+            background = glassBg(22)
             layoutParams = LinearLayout.LayoutParams(0, dp(44), 0.8f)
                 .apply { marginStart = dp(10) }
         })
@@ -1319,9 +1431,8 @@ class MainActivity : AppCompatActivity() {
         val anchor = bottomSwitcherButton ?: return
         val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(
-                if (night) Color.parseColor("#26262b") else card, 28, hairline
-            )
+            background = glassBg(28, pekat = true)
+            elevation = dp(12).toFloat()
             setPadding(dp(20), dp(10), dp(20), dp(20))
         }
         // Drag handle tengah atas, seperti design.
@@ -1351,12 +1462,8 @@ class MainActivity : AppCompatActivity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = roundedBg(
-                    if (selected) {
-                        if (night) Color.parseColor("#34343a")
-                        else Color.parseColor("#eee3cf")
-                    } else Color.TRANSPARENT, 18
-                )
+                background = if (selected) glassBg(20, selected = true)
+                    else glassBg(20)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 isClickable = true; isFocusable = true
                 contentDescription = s(
@@ -1472,7 +1579,7 @@ class MainActivity : AppCompatActivity() {
         }
         add.textSize = 14f
         add.setTextColor(Color.WHITE)
-        add.background = roundedBg(accent, 22)
+        add.background = glassAccentBg(22)
         add.minHeight = dp(44)
         add.setPadding(dp(12), dp(4), dp(12), dp(4))
         add.layoutParams = LinearLayout.LayoutParams(0, dp(44), 1.2f)
@@ -1488,7 +1595,8 @@ class MainActivity : AppCompatActivity() {
         val bonus = if (u != null && u.has("extraRemainingPercent")) u.optInt("extraRemainingPercent") else null
         val cardView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(card, 14, if (selected) accent else hairline)
+            background = glassBg(22, selected = selected)
+            elevation = dp(3).toFloat()
             setPadding(dp(10), dp(8), dp(6), dp(8))
             isClickable = true; isFocusable = true
             layoutParams = LinearLayout.LayoutParams(
@@ -1515,7 +1623,7 @@ class MainActivity : AppCompatActivity() {
             head.addView(label(account.name.trim().firstOrNull()?.uppercase() ?: "A",
                 15f, bold = true, color = Color.WHITE).apply {
                 gravity = Gravity.CENTER
-                background = roundedBg(accent, 10)
+                background = glassAccentBg(12)
                 layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
             })
         }

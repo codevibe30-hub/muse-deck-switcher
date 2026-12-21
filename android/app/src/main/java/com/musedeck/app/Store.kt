@@ -149,7 +149,13 @@ class Store(context: Context) {
     data class ProfileCache(
         val avatar: String,
         val usageJson: String?,
-        val updatedAtMs: Long
+        val updatedAtMs: Long,
+        // v1.0.8: avatar hanya dipercaya bila ditulis bridge
+        // dengan filter avatar ketat. Cache lama (tanpa penanda)
+        // bisa berisi ikon spreadsheet/adegan acak (bukti HP
+        // 2026-12-21) dan tidak ditampilkan lagi; huruf awal
+        // tampil sampai avatar benar kebaca ulang.
+        val avatarTrusted: Boolean = false
     )
 
     private fun profileCacheFile(accountId: String): File {
@@ -165,7 +171,8 @@ class Store(context: Context) {
             ProfileCache(
                 avatar = o.optString("avatar", ""),
                 usageJson = o.optJSONObject("usage")?.toString(),
-                updatedAtMs = o.optLong("updatedAtMs", 0L)
+                updatedAtMs = o.optLong("updatedAtMs", 0L),
+                avatarTrusted = o.optBoolean("avatarV108", false)
             )
         } catch (e: Exception) {
             null
@@ -178,7 +185,12 @@ class Store(context: Context) {
      * yang sudah kebaca. Tulis atomik tmp+rename supaya file tidak
      * rusak bila proses mati di tengah tulis.
      */
-    fun saveProfileCache(accountId: String, avatar: String?, usage: JSONObject?) {
+    fun saveProfileCache(
+        accountId: String,
+        avatar: String?,
+        usage: JSONObject?,
+        avatarTrusted: Boolean = false
+    ) {
         try {
             val prev = loadProfileCache(accountId)
             val mergedUsage = try {
@@ -194,12 +206,21 @@ class Store(context: Context) {
             } catch (e: Exception) {
                 usage ?: JSONObject()
             }
+            // Avatar baru dari bridge ketat menimpa cache lama apa
+            // pun isinya. Avatar kosong hanya mempertahankan cache
+            // lama yang sudah dipercaya; cache lama tak terpercaya
+            // dibersihkan, tidak dihidupkan lagi oleh merge.
             val nextAvatar = when {
-                !avatar.isNullOrBlank() && avatar.length <= MAX_AVATAR_CHARS -> avatar
-                else -> prev?.avatar ?: ""
+                !avatar.isNullOrBlank() && avatar.length <= MAX_AVATAR_CHARS &&
+                    avatarTrusted -> avatar
+                prev?.avatarTrusted == true -> prev.avatar
+                else -> ""
             }
+            val nextTrusted = nextAvatar.isNotBlank() &&
+                (avatarTrusted || prev?.avatarTrusted == true)
             val out = JSONObject()
                 .put("avatar", nextAvatar)
+                .put("avatarV108", nextTrusted)
                 .put("usage", mergedUsage)
                 .put("updatedAtMs", System.currentTimeMillis())
             val file = profileCacheFile(accountId)

@@ -239,14 +239,16 @@
       // indo.6 cuma baca balance/total angka — akun yang bonusnya
       // cuma tampil sebagai label teks jadi "bonus belum kebaca"
       // terus (laporan HP 2026-12-20).
-      // SEMANTIK LABEL (bukti screenshot HP indo.7 2026-12-20):
-      // persen di topupRowValueLabel adalah persen SISA bonus,
-      // BUKAN terpakai. Desktop mapMuseSub memperlakukannya
-      // sebagai extraUsedPercent — itu kebalik: Zeta label 94%
-      // tampil "Sisa 6%" bar merah penuh padahal bonus belum
-      // kepake, Gamma label 100% tampil "Sisa 0%". Jadi default
-      // persen label = sisa; hanya dibalik bila labelnya sendiri
-      // eksplisit bilang terpakai/used.
+      // SEMANTIK LABEL (bukti screenshot HP 2026-12-21 21:25,
+      // v1.0.7): persen di topupRowValueLabel adalah persen
+      // TERPAKAI bonus, BUKAN sisa. Di screenshot itu Bonus tampil
+      // "Sisa 6%/0%/3%/2%/8%" bar merah penuh di semua akun padahal
+      // Weekly masih Sisa 97-100% dan bonus belum kepake; nilai
+      // kecil 0-8 itu persen terpakainya. Jadi sisa = 100 - persen
+      // label (Zeta 6 -> Sisa 94%, Akun 2 0 -> Sisa 100%); hanya
+      // TIDAK dibalik bila labelnya sendiri eksplisit bilang sisa
+      // dan tidak bilang terpakai. (Tafsir lama "label = sisa"
+      // dari indo.8 terbukti kebalik di HP.)
       const topupLabelVal = [s.topupRowValueLabel, s.topup_row_value_label,
         node.topupRowValueLabel, node.topup_row_value_label]
         .find((v) => typeof v === "string" && v.trim());
@@ -257,16 +259,21 @@
       if (topupLabelVal) {
         const mp = topupLabelVal.match(/(\d{1,3})\s*%/);
         const frac = topupLabelVal.match(/([\d.,]+)\s*\/\s*([\d.,]+)/);
-        // Default persen/pecahan label = SISA (bukti HP indo.7).
-        // Balik hanya bila label eksplisit menyebut terpakai dan
-        // tidak menyebut sisa.
+        // Default persen label = TERPAKAI (bukti HP 2026-12-21):
+        // sisa = 100 - pct. Tidak dibalik hanya bila label
+        // eksplisit menyebut sisa dan tidak menyebut terpakai.
+        const labelSisa =
+          /sisa|remaining|left|剩余/i.test(topupLabelVal) &&
+          !/terpakai|digunakan|kepake|used|已使用|使用/i.test(topupLabelVal);
+        // Pecahan a/b tetap ditafsir saldo/total (sisa) kecuali
+        // labelnya eksplisit bilang terpakai.
         const labelTerpakai =
           /terpakai|digunakan|kepake|used|已使用|使用/i.test(topupLabelVal) &&
           !/sisa|remaining|left|剩余/i.test(topupLabelVal);
         if (mp) {
           const pct = parseInt(mp[1], 10);
           extra.extraRemainingPercent = clampPct(
-            labelTerpakai ? 100 - pct : pct);
+            labelSisa ? pct : 100 - pct);
         } else if (frac) {
           const a = parseFloat(frac[1].replace(",", "."));
           const b = parseFloat(frac[2].replace(",", "."));
@@ -316,6 +323,11 @@
       }
       if (typeof extra.extraRemainingPercent === "number") {
         extra.bonusState = "ada";
+        // Penanda semantik v1.0.8: extraRemainingPercent sudah
+        // benar-benar SISA. Cache lama tanpa penanda ini berisi
+        // persen terpakai yang salah tafsir dan dimigrasi sekali
+        // di Kotlin (100 - nilai) saat dimuat.
+        extra.bonusV108 = 1;
       } else if (!adaFieldTopup) {
         // Data subscription terbaca utuh tapi tidak ada field topup
         // sama sekali: akun ini memang tidak punya bonus, bukan
@@ -645,6 +657,20 @@
     } catch (_) { return ""; }
   }
 
+  // v1.0.8: tolak ikon generik/file/adegan sebagai avatar.
+  // Bukti HP 2026-12-21: Akun 6 avatarnya ikon spreadsheet hijau,
+  // Head Master gambar kartun adegan — keduanya gambar acak dari
+  // halaman (lampiran/ikon file/og:image), bukan profil akun.
+  const IKON_GENERIK_RE = /favicon|logo|sprite|spreadsheet|sheets?[-_/]|excel|xlsx|\.csv|document|dokumen|attachment|lampiran|filetype|file[-_]?icon|mime|thumbnail|og[-_]?image|social[-_]?card|banner|illustration|ilustrasi/i;
+  function srcIkonGenerik(src, tanda) {
+    const gabung = String(src || "") + " " + String(tanda || "");
+    if (IKON_GENERIK_RE.test(gabung)) return true;
+    // "icon" di URL/kelas hanya lolos bila jelas avatar/profil.
+    if (/icon|ikon/i.test(gabung) &&
+        !/avatar|profile|profil|hatch/i.test(gabung)) return true;
+    return false;
+  }
+
   function extractLiveAvatar() {
     const selectors = [
       '[data-hatch-media-owner="avatar-layer"]',
@@ -664,8 +690,6 @@
       'button[aria-label*="Account" i] img',
       'button[aria-label*="Profil" i] img',
       'button[aria-label*="Akun" i] img',
-      'img[src^="blob:"]',
-      '[class*="avatar" i] img',
     ];
     for (const sel of selectors) {
       let list;
@@ -673,6 +697,10 @@
       for (const el of list) {
         try {
           if (el.closest && el.closest(".landing-rebus-avatar-slot")) continue;
+          // Gambar di dalam chat/lampiran/file bukan avatar akun.
+          if (el.closest && el.closest(
+              '[class*="message" i], [class*="attachment" i], ' +
+              '[class*="lampiran" i], [data-testid*="message" i]')) continue;
           const r = el.getBoundingClientRect();
           const isHatch = sel.indexOf("hatch") >= 0;
           if (!isHatch && (r.width < 16 || r.height < 16 || r.width > 520 ||
@@ -684,6 +712,9 @@
             target = el.querySelector("video, img");
             if (!target) continue;
           }
+          const srcTarget = target.currentSrc || target.src || target.poster || "";
+          if (!isHatch && srcIkonGenerik(srcTarget,
+              (target.alt || "") + " " + (target.className || ""))) continue;
           if (target.tagName === "VIDEO" && target.readyState >= 2 && target.videoWidth > 0) {
             const d = canvasDariElemen(target);
             if (d) return { dataUrl: d, sumber: "video avatar halaman" };
@@ -707,7 +738,10 @@
     function nilai(el, src) {
       if (!src) return;
       const rendah = String(src).toLowerCase();
-      if (/logo|favicon|sprite/.test(rendah)) return;
+      if (srcIkonGenerik(src, "")) return;
+      if (el.closest && el.closest(
+          '[class*="message" i], [class*="attachment" i], ' +
+          '[class*="lampiran" i], [data-testid*="message" i]')) return;
       const r = el.getBoundingClientRect();
       if (r.width < 16 || r.width > 260 || r.height < 16 || r.height > 260) return;
       const rasio = r.width / r.height;
@@ -716,9 +750,13 @@
         (el.getAttribute && el.getAttribute("aria-label") || "") + " " +
         (el.parentElement ? (el.parentElement.className || "") : "")).toLowerCase();
       if (/\.svg/.test(rendah) && !/avatar|profile|agent/.test(tanda)) return;
-      let skor = 0;
-      if (/avatar|profile|profil|foto|agent|pengguna|user|account/.test(tanda)) skor += 10;
-      if (/icon|ikon|logo/.test(tanda)) skor -= 8;
+      if (srcIkonGenerik(src, tanda)) return;
+      // v1.0.8: kandidat DOM WAJIB bertanda avatar/profil akun.
+      // Tanpa tanda itu gambar acak halaman (ikon spreadsheet,
+      // adegan chat) tidak pernah lagi jadi avatar; lebih baik
+      // huruf awal daripada gambar salah.
+      if (!/avatar|profile|profil|agent|pengguna|account|akun/.test(tanda)) return;
+      let skor = 10;
       if (r.top < 200) skor += 3;
       if (r.left < 120) skor += 2;
       try {
@@ -753,9 +791,9 @@
     }
     if (!kandidat.length) return null;
     kandidat.sort(function (a, b) { return b.skor - a.skor; });
-    // Tanpa ambang skor (pola v1.3.4 yang terbukti): kandidat terbaik
-    // selalu dicoba; ambang <4 di indo.2 ikut membuang avatar asli.
-    return kandidat[0];
+    // Ambang skor v1.0.8: hanya kandidat bertanda avatar/profil
+    // (skor dasar 10) yang boleh dipakai.
+    return kandidat.length && kandidat[0].skor >= 10 ? kandidat[0] : null;
   }
 
   function urlAvatarDariStorage() {
@@ -763,7 +801,8 @@
       const meta = document.querySelector(
         'meta[property="og:image"], meta[name="twitter:image"], meta[name="twitter:image:src"]');
       const mc = meta && meta.getAttribute("content");
-      if (mc && /^https?:/.test(mc) && /avatar|profile|foto/i.test(mc)) return mc;
+      if (mc && /^https?:/.test(mc) && /avatar|profile|foto/i.test(mc) &&
+          !srcIkonGenerik(mc, "")) return mc;
     } catch (_) {}
     try {
       if (Array.isArray(self.__next_f)) {
@@ -784,7 +823,7 @@
           if (!/avatar|profile|picture|foto/i.test(k)) continue;
           const v = store.getItem(k) || "";
           const m = v.match(/https?:\/\/[^\s"'\\]+/);
-          if (m) return m[0];
+          if (m && !srcIkonGenerik(m[0], k)) return m[0];
           if (v.indexOf("data:image/") === 0 && v.length <= 190000) return v;
         }
       }
@@ -841,7 +880,9 @@
       else if (live && live.src) antrean.push({ src: live.src, el: live.el, sumber: live.sumber });
       else alasan.push("elemen avatar halaman tidak ketemu");
     } catch (_) { alasan.push("probe elemen avatar error"); }
-    if (apiAvatarUrl) antrean.push({ src: apiAvatarUrl, el: null, sumber: "API halaman" });
+    if (apiAvatarUrl && !srcIkonGenerik(apiAvatarUrl, "")) {
+      antrean.push({ src: apiAvatarUrl, el: null, sumber: "API halaman" });
+    }
     try {
       const cand = findAvatarCandidate();
       if (cand && cand.src && cand.src !== apiAvatarUrl) {
