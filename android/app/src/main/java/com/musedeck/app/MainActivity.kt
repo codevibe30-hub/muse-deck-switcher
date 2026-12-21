@@ -195,6 +195,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var ipText: TextView
     private lateinit var vpnSwitch: SwitchCompat
+    private var autoApproveSubSection: LinearLayout? = null
+    private var autoApproveStatusText: TextView? = null
     private lateinit var retryButton: Button
     private lateinit var accountArea: FrameLayout
     private lateinit var webContainer: FrameLayout
@@ -1025,6 +1027,7 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
         settingsSection.addView(dashboardSectionTitle("Pengaturan"))
+        settingsSection.addView(autoApproveCard())
         val settingsRows: List<Pair<String, () -> Unit>> = listOf(
             "Privasi" to { privacyDialog() },
             "Tes kebocoran" to { leakTestDialog() },
@@ -1140,6 +1143,202 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(6) }
         }
+
+    /**
+     * Kartu Auto approve di paling atas Pengaturan (paritas Muse
+     * Switcher Indo). Dulu logika bridge-nya ada tapi tidak ada UI
+     * yang menyetel flag-nya, jadi fitur tidak bisa dinyalakan.
+     * Bawaan MATI; sub-toggle hanya tampil saat utama nyala,
+     * persis Indo.
+     */
+    private fun autoApproveCard(): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = glassBg(22)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        }
+        card.addView(label(
+            s(
+                "Auto approve \u00b7 Persetujuan otomatis izin alat",
+                "Auto approve \u00b7 Automatic tool permission approval"
+            ),
+            16f, bold = true
+        ).apply { isSingleLine = false; ellipsize = null })
+        card.addView(label(
+            s(
+                "Mengurangi ketuk \u201cIzinkan\u201d manual, tetap melindungi " +
+                    "batas akun seperti keluar dan pembayaran",
+                "Fewer manual \u201cAllow\u201d taps, while account limits " +
+                    "like sign-out and payment stay protected"
+            ),
+            12f, color = inkSecondary
+        ).apply {
+            isSingleLine = false; ellipsize = null
+            setPadding(0, dp(2), 0, dp(4))
+        })
+        val status = label("", 12f, color = inkSecondary).apply {
+            isSingleLine = false; ellipsize = null
+            setPadding(0, dp(4), 0, 0)
+        }
+        autoApproveStatusText = status
+        val sub = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        autoApproveSubSection = sub
+        fun refreshAutoApproveUi() {
+            val current = store.autoApprove
+            sub.visibility = if (current.enabled) View.VISIBLE else View.GONE
+            status.text = if (current.enabled) {
+                s(
+                    "Status: auto-approve NYALA untuk akun yang dibuka. " +
+                        "Kartu izin alat di halaman Muse diklik otomatis; " +
+                        "izin akun/pembayaran tidak pernah diloloskan.",
+                    "Status: auto-approve ON for the open account. Tool " +
+                        "permission cards on the Muse page are clicked " +
+                        "automatically; account/payment approvals never are."
+                )
+            } else {
+                s(
+                    "Status: auto-approve MATI. Nyalakan toggle di atas " +
+                        "biar kartu izin alat diklik otomatis.",
+                    "Status: auto-approve OFF. Turn the toggle above on " +
+                        "to click tool permission cards automatically."
+                )
+            }
+        }
+        fun toggleRow(
+            title: String,
+            subtitle: String,
+            checked: Boolean,
+            onChange: (Boolean) -> Unit
+        ): LinearLayout {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(4), 0, dp(4))
+            }
+            val sw = SwitchCompat(this).apply {
+                text = title
+                textSize = 15f
+                setTextColor(ink)
+                minHeight = dp(48)
+                isSingleLine = false
+                // isChecked sebelum listener: rebuild UI (ganti tema)
+                // tidak boleh memicu toast/push palsu.
+                isChecked = checked
+                setOnCheckedChangeListener { _, value -> onChange(value) }
+            }
+            row.addView(sw)
+            row.addView(label(subtitle, 12f, color = inkSecondary).apply {
+                isSingleLine = false; ellipsize = null
+                setPadding(dp(4), 0, 0, 0)
+            })
+            return row
+        }
+        val initial = store.autoApprove
+        card.addView(toggleRow(
+            s(
+                "Setujui otomatis kartu izin alat Muse",
+                "Automatically approve Muse tool permission cards"
+            ),
+            s(
+                "Loloskan otomatis saat kartu permintaan izin terdeteksi",
+                "Approve automatically when a permission card is detected"
+            ),
+            initial.enabled
+        ) { value ->
+            store.autoApprove = store.autoApprove.copy(enabled = value)
+            pushAutoApproveFlagsToAll()
+            refreshAutoApproveUi()
+            toast(
+                if (value) s("Auto approve NYALA", "Auto approve ON")
+                else s("Auto approve MATI", "Auto approve OFF")
+            )
+        })
+        card.addView(status)
+        sub.addView(toggleRow(
+            s(
+                "Utamakan klik \u201cSelalu izinkan\u201d",
+                "Prefer clicking \u201cAlways allow\u201d"
+            ),
+            s(
+                "Kalau mati, utamakan klik \u201cIzinkan sekali\u201d",
+                "When off, prefer clicking \u201cAllow once\u201d"
+            ),
+            initial.preferAlways
+        ) { value ->
+            store.autoApprove = store.autoApprove.copy(preferAlways = value)
+            pushAutoApproveFlagsToAll()
+            toast(
+                if (value) {
+                    s(
+                        "Auto approve: utamakan Selalu izinkan",
+                        "Auto approve: prefer Always allow"
+                    )
+                } else {
+                    s(
+                        "Auto approve: utamakan Izinkan sekali",
+                        "Auto approve: prefer Allow once"
+                    )
+                }
+            )
+        })
+        sub.addView(toggleRow(
+            s(
+                "Loloskan semua izin alat dan jaringan",
+                "Approve all tool and network permissions"
+            ),
+            s(
+                "Mencakup izin jaringan seperti \u201cIzinkan Muse " +
+                    "membuka koneksi langsung\u201d",
+                "Includes network permissions like \u201cAllow Muse to " +
+                    "open a direct connection\u201d"
+            ),
+            initial.allTools
+        ) { value ->
+            store.autoApprove = store.autoApprove.copy(allTools = value)
+            pushAutoApproveFlagsToAll()
+            toast(
+                if (value) {
+                    s(
+                        "Auto approve: semua izin alat dan jaringan",
+                        "Auto approve: all tool and network permissions"
+                    )
+                } else {
+                    s(
+                        "Auto approve: izin jaringan tidak diloloskan",
+                        "Auto approve: network permissions not approved"
+                    )
+                }
+            )
+        })
+        card.addView(sub)
+        refreshAutoApproveUi()
+        return card
+    }
+
+    /** Push flag auto-approve ke satu WebView (paritas Indo). */
+    private fun pushAutoApproveFlags(web: WebView) {
+        try {
+            web.evaluateJavascript(autoApproveFlagsJs(store.autoApprove), null)
+        } catch (e: Exception) { }
+    }
+
+    /**
+     * Push ke semua WebView hidup: akun aktif + akun lain yang
+     * sudah dibuat + refresh latar + popup. Akun yang belum dibuka
+     * dapat flag saat bridge di-inject di onPageFinished.
+     */
+    private fun pushAutoApproveFlagsToAll() {
+        val targets = LinkedHashSet<WebView>()
+        targets.addAll(webViews.values)
+        bgRefreshWebView?.let { targets.add(it) }
+        popupWebView?.let { targets.add(it) }
+        for (web in targets) pushAutoApproveFlags(web)
+    }
 
     private fun repoDialog() {
         val sb = StringBuilder()
@@ -1738,6 +1937,9 @@ class MainActivity : AppCompatActivity() {
         }
         hideSleepingPlaceholder()
         val web = webViews.getOrPut(id) { createWebView(id) }
+        // Ganti akun tidak mematikan auto approve: flag setting
+        // yang sama di-push ke WebView akun tujuan.
+        pushAutoApproveFlags(web)
         // Lepas semua WebView lain dari container; objeknya tetap hidup
         // (sesi + halaman background tidak hilang).
         for ((otherId, other) in webViews) {
@@ -3109,7 +3311,17 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface fun reportStatus(a: String, b: String) {}
         @JavascriptInterface fun reportUsageStatus(a: String, b: String) {}
         @JavascriptInterface fun reportIdentityStatus(a: String, b: String) {}
-        @JavascriptInterface fun reportAutoApproved(label: String) {}
+        @JavascriptInterface fun reportAutoApproved(label: String) {
+            val clean = label.trim().take(60)
+            if (clean.isNotEmpty()) mainHandler.post {
+                toast(
+                    s(
+                        "Disetujui otomatis: $clean",
+                        "Auto-approved: $clean"
+                    )
+                )
+            }
+        }
         @JavascriptInterface fun reportInstalled(json: String) {
             try {
                 val arr = JSONObject(json).optJSONArray("names") ?: return
@@ -3126,6 +3338,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 val o = JSONObject(json)
                 when (o.optString("type")) {
+                    "autoApproved" -> reportAutoApproved(o.optString("label"))
                     "quota" -> reportQuota(o.optString("quotaJson"))
                     "identity" -> reportIdentity(o.optString("avatar"), o.optString("email"))
                     "installed" -> {
@@ -3143,6 +3356,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun injectSwitcherBridge(web: WebView) {
+        // Flag dulu, baru bridge: scan pertama bridge langsung
+        // membaca setting yang benar (akun aktif, akun lain, dan
+        // WebView refresh latar semua lewat jalur ini).
+        pushAutoApproveFlags(web)
         try {
             val js = assets.open("muse_bridge.js").bufferedReader().readText()
             web.evaluateJavascript(js, null)

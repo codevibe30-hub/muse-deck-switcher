@@ -101,6 +101,34 @@ class Store(context: Context) {
         get() = prefs.getString(KEY_HEADING_LABEL, null)
         set(value) = prefs.edit().putString(KEY_HEADING_LABEL, value).apply()
 
+    /**
+     * Auto approve izin alat (paritas Indo, bawaan mati). Persisten
+     * di SharedPreferences: selamat restart + install-over update,
+     * tidak ikut akun, jadi ganti akun tidak mematikannya.
+     */
+    var autoApprove: AutoApproveSettings
+        get() = AutoApproveSettings.fromPrefs(
+            mapOf(
+                AutoApproveSettings.KEY_ENABLED to
+                    if (prefs.contains(AutoApproveSettings.KEY_ENABLED)) {
+                        prefs.getBoolean(AutoApproveSettings.KEY_ENABLED, false)
+                    } else null,
+                AutoApproveSettings.KEY_PREFER_ALWAYS to
+                    if (prefs.contains(AutoApproveSettings.KEY_PREFER_ALWAYS)) {
+                        prefs.getBoolean(AutoApproveSettings.KEY_PREFER_ALWAYS, true)
+                    } else null,
+                AutoApproveSettings.KEY_ALL_TOOLS to
+                    if (prefs.contains(AutoApproveSettings.KEY_ALL_TOOLS)) {
+                        prefs.getBoolean(AutoApproveSettings.KEY_ALL_TOOLS, false)
+                    } else null
+            )
+        )
+        set(value) {
+            val editor = prefs.edit()
+            for ((key, flag) in value.toPrefs()) editor.putBoolean(key, flag)
+            editor.apply()
+        }
+
     // ---------- cookie sesi impor (terenkripsi per akun) ----------
     // Nilai cookie tidak pernah ke SharedPreferences/log/UI. File
     // terenkripsi AES-GCM kunci Keystore, sama seperti .conf.
