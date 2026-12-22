@@ -923,7 +923,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         heading.addView(ImageView(this).apply {
-            setImageResource(R.drawable.logo_app)
+            setImageResource(R.drawable.logo_deck_kucing)
             scaleType = ImageView.ScaleType.CENTER_CROP
             contentDescription = "Logo Muse Switcher"
             layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
