@@ -2269,12 +2269,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun startMediaDownload(accountId: String, url: String) {
         val suggested = URLUtil.guessFileName(url, null, null)
-        when {
-            url.startsWith("blob:") ->
+        when (downloadRoute(url)) {
+            DownloadRoute.BLOB ->
                 startBlobDownload(accountId, url, suggested, null)
-            url.startsWith("data:") ->
+            DownloadRoute.DATA ->
                 startDataDownload(url, suggested, null)
-            url.startsWith("http://") || url.startsWith("https://") -> {
+            DownloadRoute.HTTP -> {
                 if (vpnState.blocked) {
                     shareNextDownload = false
                     toast(s(
@@ -2393,10 +2393,11 @@ class MainActivity : AppCompatActivity() {
         web.webViewClient = DeckWebViewClient(accountId, isPopup)
         web.webChromeClient = DeckWebChromeClient(accountId)
         web.setDownloadListener(DeckDownloadListener(accountId))
-        // Blob downloads: the page can only stream bytes for a
-        // pending id the native download listener just created.
+        // Blob downloads stream at click time into a temp file;
+        // they only land in Downloads after the listener above
+        // confirms the same URL for this account.
         web.addJavascriptInterface(
-            BlobDownloadBridge(), "MuseDeckDownload"
+            BlobDownloadBridge(accountId), "MuseDeckDownload"
         )
         web.addJavascriptInterface(SwitcherBridge(accountId), "MuseAndroid")
         web.addJavascriptInterface(SwitcherBridge(accountId), "MuseAndroidBridge")
@@ -3798,21 +3799,41 @@ class MainActivity : AppCompatActivity() {
     }
 
     private class PendingBlobDownload(
-        val suggestedName: String?,
-        val mime: String?,
-        val tempFile: File
+        val accountId: String?,
+        val url: String,
+        var suggestedName: String?,
+        var mime: String?,
+        val tempFile: File,
+        var confirmed: Boolean
     ) {
         var nextSeq = 0
         var totalBytes = 0L
+        var bufferedBytes = 0L
+        var streamDone = false
+        var expectedChunks = -1
+        // Bridge calls arrive on binder threads and can reorder;
+        // out-of-order chunks wait here instead of being dropped.
+        val buffered = java.util.TreeMap<Int, ByteArray>()
         val out: OutputStream = FileOutputStream(tempFile)
     }
 
     /**
-     * Receives blob: download bytes streamed from the page. Only ids
-     * created by [DeckDownloadListener] are accepted, in order, with
-     * a size cap; the page cannot start a save on its own.
+     * Receives blob: download bytes streamed from the page.
+     *
+     * Root cause of the v1.0.9 "Failed to fetch" failure: the page
+     * creates a blob URL, clicks a download anchor, then revokes
+     * the URL (or created it in another frame). Fetching that URL
+     * again from native, after the download listener fires, is
+     * already too late. So the capture script now streams the
+     * blob at click time, while it is still alive, into a temp
+     * file via [beginBlob]; the bytes only land in Downloads
+     * once [DeckDownloadListener] confirms the same URL. A page
+     * cannot save a file on its own, and an unconfirmed stream
+     * is deleted silently.
      */
-    private inner class BlobDownloadBridge {
+    private inner class BlobDownloadBridge(
+        private val accountId: String
+    ) {
         @JavascriptInterface
         fun name(url: String, fileName: String) {
             if (pendingDownloadNames.size > 64) {
@@ -3823,43 +3844,81 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        /** Click-time stream start; returns the pending id. */
+        @JavascriptInterface
+        fun beginBlob(url: String, fileName: String, mime: String): String {
+            if (!url.startsWith("blob:") ||
+                pendingBlobDownloads.size >= 6
+            ) {
+                return ""
+            }
+            val id = UUID.randomUUID().toString()
+            val temp = File(cacheDir, "blob-download-$id.part")
+            pendingBlobDownloads[id] = PendingBlobDownload(
+                accountId, url,
+                fileName.ifBlank { null },
+                mime.ifBlank { null },
+                temp, confirmed = false
+            )
+            // No listener confirmation: the click was handled by
+            // the page itself; drop the temp file quietly.
+            mainHandler.postDelayed({
+                val pending = pendingBlobDownloads[id]
+                if (pending != null && !pending.confirmed) {
+                    discardBlobDownload(id)
+                }
+            }, 3 * 60_000L)
+            mainHandler.postDelayed({
+                if (pendingBlobDownloads.containsKey(id)) {
+                    failBlobDownload(id, "timeout")
+                }
+            }, 10 * 60_000L)
+            return id
+        }
+
         @JavascriptInterface
         fun chunk(id: String, seq: Int, base64: String) {
             val pending = pendingBlobDownloads[id] ?: return
             synchronized(pending) {
-                if (seq != pending.nextSeq) return
+                if (seq < 0 || seq < pending.nextSeq ||
+                    pending.buffered.containsKey(seq)
+                ) {
+                    return
+                }
                 val bytes = try {
                     Base64.decode(base64, Base64.DEFAULT)
                 } catch (e: Exception) {
                     failBlobDownload(id, "base64")
                     return
                 }
-                pending.totalBytes += bytes.size
-                if (pending.totalBytes > MAX_DOWNLOAD_BYTES) {
+                if (pending.totalBytes + pending.bufferedBytes +
+                    bytes.size > MAX_DOWNLOAD_BYTES
+                ) {
                     failBlobDownload(id, "too-large")
                     return
                 }
-                pending.out.write(bytes)
-                pending.nextSeq++
+                pending.buffered[seq] = bytes
+                pending.bufferedBytes += bytes.size
+                while (true) {
+                    val next = pending.buffered
+                        .remove(pending.nextSeq) ?: break
+                    pending.bufferedBytes -= next.size
+                    pending.out.write(next)
+                    pending.totalBytes += next.size
+                    pending.nextSeq++
+                }
             }
+            maybeFinalizeBlobDownload(id)
         }
 
         @JavascriptInterface
-        fun done(id: String) {
-            val pending = pendingBlobDownloads.remove(id) ?: return
-            io.execute {
-                try {
-                    synchronized(pending) { pending.out.close() }
-                    val saved = saveDownloadStream(
-                        pending.suggestedName, pending.mime
-                    ) { pending.tempFile.inputStream() }
-                    onDownloadSaved(saved)
-                } catch (e: Exception) {
-                    onDownloadFailed(e)
-                } finally {
-                    pending.tempFile.delete()
-                }
+        fun done(id: String, totalChunks: Int) {
+            val pending = pendingBlobDownloads[id] ?: return
+            synchronized(pending) {
+                pending.streamDone = true
+                pending.expectedChunks = totalChunks
             }
+            maybeFinalizeBlobDownload(id)
         }
 
         @JavascriptInterface
@@ -3868,7 +3927,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun failBlobDownload(id: String, reason: String) {
+    private fun discardBlobDownload(id: String) {
         val pending = pendingBlobDownloads.remove(id) ?: return
         try {
             synchronized(pending) { pending.out.close() }
@@ -3876,17 +3935,78 @@ class MainActivity : AppCompatActivity() {
             // Already closed; the temp file is deleted below.
         }
         pending.tempFile.delete()
+    }
+
+    /** Save once the stream finished AND the listener confirmed. */
+    private fun maybeFinalizeBlobDownload(id: String) {
+        val pending = pendingBlobDownloads[id] ?: return
+        synchronized(pending) {
+            if (!pending.confirmed || !pending.streamDone ||
+                pending.buffered.isNotEmpty() ||
+                (pending.expectedChunks >= 0 &&
+                    pending.nextSeq < pending.expectedChunks)
+            ) {
+                return
+            }
+        }
+        if (pendingBlobDownloads.remove(id) == null) return
+        io.execute {
+            try {
+                synchronized(pending) { pending.out.close() }
+                val saved = saveDownloadStream(
+                    pending.suggestedName, pending.mime
+                ) { pending.tempFile.inputStream() }
+                onDownloadSaved(saved)
+            } catch (e: Exception) {
+                onDownloadFailed(e)
+            } finally {
+                pending.tempFile.delete()
+            }
+        }
+    }
+
+    private fun failBlobDownload(id: String, reason: String) {
+        val pending = pendingBlobDownloads[id] ?: return
+        val wasConfirmed = pending.confirmed
+        discardBlobDownload(id)
         AppLog.log("download_failed blob")
+        if (!wasConfirmed) {
+            // Click-time stream failed before the listener fired;
+            // the listener path still gets its own attempt, so no
+            // dialog yet.
+            return
+        }
+        shareNextDownload = false
+        val accountId = pending.accountId
+        val url = pending.url
+        val suggested = pending.suggestedName
+        val mime = pending.mime
         runOnUiThread {
-            errorDialog(
-                s("Download gagal", "Download failed"),
-                s(
-                    "File dari halaman tidak bisa diambil ($reason). " +
-                        "Coba lagi, atau buka di desktop untuk file ini.",
+            val builder = AlertDialog.Builder(this)
+                .setTitle(s("Download gagal", "Download failed"))
+                .setMessage(s(
+                    "File dari halaman tidak bisa diambil " +
+                        "($reason). Ketuk lagi tombol download " +
+                        "di halaman Muse — file sementara di " +
+                        "halaman mungkin sudah kedaluwarsa. " +
+                        "Kalau tetap gagal, minta Muse mengirim " +
+                        "link download-nya di chat.",
                     "The file could not be read from the page " +
-                        "($reason). Try again, or open it on desktop."
-                )
-            )
+                        "($reason). Tap the download button in " +
+                        "the Muse page again — the temporary " +
+                        "file in the page may have expired. If " +
+                        "it keeps failing, ask Muse to send a " +
+                        "download link in the chat."
+                ))
+                .setNegativeButton(s("Tutup", "Close"), null)
+            if (accountId != null) {
+                builder.setPositiveButton(
+                    s("Coba lagi", "Try again")
+                ) { _, _ ->
+                    startBlobDownload(accountId, url, suggested, mime)
+                }
+            }
+            builder.show()
         }
     }
 
@@ -3908,12 +4028,41 @@ class MainActivity : AppCompatActivity() {
             val suggested = pendingDownloadNames.remove(url)
                 ?: contentDispositionFileName(contentDisposition)
                 ?: URLUtil.guessFileName(url, contentDisposition, mimetype)
-            when {
-                url.startsWith("blob:") ->
-                    startBlobDownload(accountId, url, suggested, mimetype)
-                url.startsWith("data:") ->
+            when (downloadRoute(url)) {
+                DownloadRoute.BLOB -> {
+                    // Click-time stream already running for this
+                    // URL: confirm it instead of fetching the
+                    // (possibly revoked) blob URL a second time.
+                    val pendingEntry = pendingBlobDownloads.entries
+                        .firstOrNull {
+                            !it.value.confirmed &&
+                                it.value.url == url &&
+                                it.value.accountId == accountId
+                        }
+                    if (pendingEntry != null) {
+                        val pending = pendingEntry.value
+                        synchronized(pending) {
+                            pending.confirmed = true
+                            if (pending.suggestedName.isNullOrBlank()) {
+                                pending.suggestedName = suggested
+                            }
+                            if (pending.mime.isNullOrBlank()) {
+                                pending.mime = mimetype
+                            }
+                        }
+                        toastDownloadStarted(
+                            pending.suggestedName, pending.mime
+                        )
+                        maybeFinalizeBlobDownload(pendingEntry.key)
+                    } else {
+                        startBlobDownload(
+                            accountId, url, suggested, mimetype
+                        )
+                    }
+                }
+                DownloadRoute.DATA ->
                     startDataDownload(url, suggested, mimetype)
-                url.startsWith("http://") || url.startsWith("https://") -> {
+                DownloadRoute.HTTP -> {
                     if (vpnState.blocked) {
                         // Fail-closed: no traffic while the route is
                         // unproven, downloads included.
@@ -3968,37 +4117,54 @@ class MainActivity : AppCompatActivity() {
         }
         val id = UUID.randomUUID().toString()
         val temp = File(cacheDir, "blob-download-$id.part")
-        pendingBlobDownloads[id] =
-            PendingBlobDownload(suggested, mime, temp)
+        pendingBlobDownloads[id] = PendingBlobDownload(
+            accountId, blobUrl, suggested, mime, temp,
+            confirmed = true
+        )
         toastDownloadStarted(suggested, mime)
-        // Stream the blob out of the page in 256 KiB base64 chunks.
+        // Prefer the capture script's registry: it still holds
+        // the Blob object even after the page revoked its URL.
+        // Pages loaded before this version fall back to fetch.
         val script = """
             (function() {
               var id = '$id';
-              fetch(${org.json.JSONObject.quote(blobUrl)})
-                .then(function(r) { return r.blob(); })
+              var url = ${org.json.JSONObject.quote(blobUrl)};
+              if (window.__museDeckStreamBlob) {
+                window.__museDeckStreamBlob(url, id);
+                return;
+              }
+              fetch(url)
+                .then(function(r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  return r.blob();
+                })
                 .then(function(blob) {
-                  var reader = blob.stream().getReader();
-                  var seq = 0;
-                  function pump() {
-                    reader.read().then(function(res) {
-                      if (res.done) {
-                        MuseDeckDownload.done(id);
-                        return;
-                      }
-                      var bytes = res.value;
-                      var bin = '';
+                  var CH = 256 * 1024, seq = 0, off = 0;
+                  function step() {
+                    if (off >= blob.size) {
+                      MuseDeckDownload.done(id, seq);
+                      return;
+                    }
+                    var slice = blob.slice(
+                      off, Math.min(off + CH, blob.size));
+                    off += slice.size;
+                    slice.arrayBuffer().then(function(buf) {
+                      var bytes = new Uint8Array(buf), bin = '';
                       for (var i = 0; i < bytes.length; i += 8192) {
                         bin += String.fromCharCode.apply(null,
                           bytes.subarray(i, i + 8192));
                       }
                       MuseDeckDownload.chunk(id, seq++, btoa(bin));
-                      pump();
+                      step();
                     }).catch(function(e) {
                       MuseDeckDownload.fail(id, String(e));
                     });
                   }
-                  pump();
+                  if (blob.size === 0) {
+                    MuseDeckDownload.done(id, 0);
+                  } else {
+                    step();
+                  }
                 })
                 .catch(function(e) {
                   MuseDeckDownload.fail(id, String(e));
@@ -5746,6 +5912,10 @@ class MainActivity : AppCompatActivity() {
                 readTimeout = 120_000
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", userAgent ?: "")
+                setRequestProperty("Accept", "*/*")
+                // Signed Muse file URLs sometimes check the
+                // referer; the cookie below stays host-scoped.
+                setRequestProperty("Referer", "https://muse.ai/")
                 val host = java.net.URL(currentUrl).host
                 val originalHost = java.net.URL(url).host
                 if (host == originalHost || isAutofillHost(host)) {
@@ -6445,21 +6615,141 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val MAX_DOWNLOAD_BYTES = 1024L * 1024 * 1024
 
-        // Records the `download` attribute filename for the URL a
-        // click is about to download; the native listener pairs it
-        // back up by URL. Names are sanitised natively.
+        // Document-start, every frame: (1) remember Blob objects
+        // behind createObjectURL so a revoked blob URL can still
+        // be streamed, (2) record the `download` filename, and
+        // (3) stream blob downloads at click time, while the
+        // blob is alive — fetching the URL again after the
+        // native listener fires is what failed in v1.0.9
+        // ("TypeError: Failed to fetch"). Native only saves the
+        // temp file once the download listener confirms the URL.
         private const val DOWNLOAD_NAME_CAPTURE_SCRIPT = """
             (function() {
-              if (window.__museDeckDownloadNames) return;
-              window.__museDeckDownloadNames = true;
+              if (window.__museDeckDownloadCapture) return;
+              window.__museDeckDownloadCapture = true;
+              var registry = new Map();
+              var registryBytes = 0;
+              function evictRegistry() {
+                while (registry.size > 1 &&
+                    (registry.size > 12 ||
+                     registryBytes > 512 * 1024 * 1024)) {
+                  var key = registry.keys().next().value;
+                  if (key === undefined) break;
+                  registryBytes -= registry.get(key).size;
+                  registry.delete(key);
+                }
+              }
+              var origCreate = URL.createObjectURL.bind(URL);
+              URL.createObjectURL = function(obj) {
+                var url = origCreate(obj);
+                try {
+                  if (obj && typeof obj.size === 'number' &&
+                      typeof obj.slice === 'function') {
+                    if (registry.has(url)) {
+                      registryBytes -= registry.get(url).size;
+                    }
+                    registry.set(url, obj);
+                    registryBytes += obj.size;
+                    evictRegistry();
+                  }
+                } catch (err) {}
+                return url;
+              };
+              var origRevoke = URL.revokeObjectURL.bind(URL);
+              URL.revokeObjectURL = function(url) {
+                try { origRevoke(url); } catch (err) {}
+                // Keep our copy a while: pages revoke right
+                // after the click, before native can fetch.
+                setTimeout(function() {
+                  var held = registry.get(url);
+                  if (held) {
+                    registryBytes -= held.size;
+                    registry.delete(url);
+                  }
+                }, 5 * 60 * 1000);
+              };
+              function streamBlob(blob, id) {
+                var CH = 256 * 1024, seq = 0, off = 0;
+                function step() {
+                  if (off >= blob.size) {
+                    MuseDeckDownload.done(id, seq);
+                    return;
+                  }
+                  var slice = blob.slice(
+                    off, Math.min(off + CH, blob.size));
+                  off += slice.size;
+                  slice.arrayBuffer().then(function(buf) {
+                    var bytes = new Uint8Array(buf), bin = '';
+                    for (var i = 0; i < bytes.length; i += 8192) {
+                      bin += String.fromCharCode.apply(null,
+                        bytes.subarray(i, i + 8192));
+                    }
+                    MuseDeckDownload.chunk(id, seq++, btoa(bin));
+                    step();
+                  }).catch(function(e) {
+                    MuseDeckDownload.fail(id, String(e));
+                  });
+                }
+                if (blob.size === 0) {
+                  MuseDeckDownload.done(id, 0);
+                } else {
+                  step();
+                }
+              }
+              function fetchBlob(url) {
+                return fetch(url).then(function(r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  return r.blob();
+                }).catch(function(firstError) {
+                  return new Promise(function(resolve, reject) {
+                    var x = new XMLHttpRequest();
+                    x.open('GET', url, true);
+                    x.responseType = 'blob';
+                    x.onload = function() {
+                      if (x.response) resolve(x.response);
+                      else reject(firstError);
+                    };
+                    x.onerror = function() { reject(firstError); };
+                    x.send();
+                  });
+                });
+              }
+              window.__museDeckStreamBlob = function(url, id) {
+                var held = registry.get(url);
+                if (held) {
+                  streamBlob(held, id);
+                  return;
+                }
+                fetchBlob(url).then(function(blob) {
+                  streamBlob(blob, id);
+                }).catch(function(e) {
+                  MuseDeckDownload.fail(id, String(e));
+                });
+              };
+              var lastClickUrl = '', lastClickAt = 0;
               document.addEventListener('click', function(e) {
                 var a = e.target && e.target.closest
                   ? e.target.closest('a[download]') : null;
-                if (a && a.href && a.download) {
+                if (!a || !a.href) return;
+                if (a.download) {
                   try {
                     MuseDeckDownload.name(a.href, a.download);
                   } catch (err) {}
                 }
+                if (a.href.indexOf('blob:') !== 0) return;
+                var now = Date.now();
+                if (lastClickUrl === a.href &&
+                    now - lastClickAt < 2000) return;
+                lastClickUrl = a.href;
+                lastClickAt = now;
+                var held = registry.get(a.href);
+                var id = '';
+                try {
+                  id = MuseDeckDownload.beginBlob(
+                    a.href, a.download || '',
+                    held ? (held.type || '') : '');
+                } catch (err) {}
+                if (id) window.__museDeckStreamBlob(a.href, id);
               }, true);
             })();
         """

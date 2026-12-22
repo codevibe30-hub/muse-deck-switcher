@@ -26,8 +26,8 @@ android {
         applicationId = "com.kuro.musedeckswitcher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 109
-        versionName = "1.0.9"
+        versionCode = 110
+        versionName = "1.1.0"
     }
 
     signingConfigs {

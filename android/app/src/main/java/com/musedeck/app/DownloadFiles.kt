@@ -12,6 +12,18 @@ import java.net.URLDecoder
 
 data class SniffedKind(val ext: String, val mime: String, val category: String)
 
+/** Which native path a page download takes. */
+enum class DownloadRoute { BLOB, DATA, HTTP, UNSUPPORTED }
+
+fun downloadRoute(url: String?): DownloadRoute = when {
+    url.isNullOrEmpty() -> DownloadRoute.UNSUPPORTED
+    url.startsWith("blob:") -> DownloadRoute.BLOB
+    url.startsWith("data:") -> DownloadRoute.DATA
+    url.startsWith("http://") || url.startsWith("https://") ->
+        DownloadRoute.HTTP
+    else -> DownloadRoute.UNSUPPORTED
+}
+
 fun sniffDownload(head: ByteArray): SniffedKind? {
     fun starts(vararg magic: Int): Boolean =
         head.size >= magic.size && magic.indices.all { head[it] == magic[it].toByte() }

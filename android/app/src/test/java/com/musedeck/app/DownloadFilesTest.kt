@@ -110,6 +110,53 @@ class DownloadFilesTest {
     }
 
     @Test
+    fun downloadRouteSelection() {
+        assertEquals(
+            DownloadRoute.BLOB,
+            downloadRoute("blob:https://muse.ai/9f2c-uuid")
+        )
+        assertEquals(
+            DownloadRoute.DATA,
+            downloadRoute("data:image/png;base64,iVBORw0KGgo=")
+        )
+        assertEquals(
+            DownloadRoute.HTTP,
+            downloadRoute("https://muse.ai/files/a.apk?sig=abc")
+        )
+        assertEquals(
+            DownloadRoute.HTTP,
+            downloadRoute("http://example.com/a.zip")
+        )
+        assertEquals(DownloadRoute.UNSUPPORTED, downloadRoute(""))
+        assertEquals(DownloadRoute.UNSUPPORTED, downloadRoute(null))
+        assertEquals(
+            DownloadRoute.UNSUPPORTED,
+            downloadRoute("file:///sdcard/a.txt")
+        )
+        assertEquals(
+            DownloadRoute.UNSUPPORTED,
+            downloadRoute("intent://scan/#Intent;scheme=zxing;end")
+        )
+    }
+
+    @Test
+    fun contentDispositionQuotedSemicolonAndStar() {
+        assertEquals(
+            "laporan; akhir.pdf",
+            contentDispositionFileName(
+                "attachment; filename=\"laporan; akhir.pdf\""
+            )
+        )
+        assertEquals(
+            "MuseDeckSwitcher-v1.1.0-android.apk",
+            contentDispositionFileName(
+                "attachment; filename*=UTF-8''" +
+                    "MuseDeckSwitcher-v1.1.0-android.apk"
+            )
+        )
+    }
+
+    @Test
     fun sniffKinds() {
         assertEquals("png", sniffDownload(png)?.ext)
         assertEquals("jpg", sniffDownload(jpg)?.ext)
