@@ -923,6 +923,17 @@
     lanjut();
   }
 
+  // Tombol sync dashboard: paksa ambil ulang kuota + avatar
+  // sekaligus, tanpa melaporkan cache lama sebagai hasil baru.
+  window.__museSinkronPaksa = function () {
+    usageFetchedAt = 0;
+    avatarDoneAt = 0;
+    avatarLastTry = 0;
+    refreshBackendQuota(true);
+    tryAvatar(true);
+    return "ok";
+  };
+
   // Tombol manual "Ambil ulang profil" di Pengaturan memanggil ini.
   window.__museAmbilProfilPaksa = function () {
     avatarDoneAt = 0;

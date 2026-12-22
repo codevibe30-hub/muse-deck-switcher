@@ -181,6 +181,16 @@ class MainActivity : AppCompatActivity() {
     private var bgRefreshAccountId: String? = null
     private var bgRefreshQuotaSeen = false
     private var lastBgSweepMs = 0L
+    // Sinkron manual tombol \u21bb dashboard: semua akun berurutan,
+    // satu jalan, ketukan selama proses tidak menumpuk request.
+    private var syncButton: Button? = null
+    private var syncInProgress = false
+    private val syncQueue = ArrayDeque<String>()
+    private var syncCurrentId: String? = null
+    private var syncQuotaSeen = false
+    private var syncHiddenWebView: WebView? = null
+    private var syncSuccessCount = 0
+    private var syncFailCount = 0
     private val cloneLabel: String
         get() = when {
             packageName.endsWith("2") -> "2"
@@ -970,6 +980,21 @@ class MainActivity : AppCompatActivity() {
         dashboardSubtitle = label("", 13f, color = inkSecondary)
         headingText.addView(dashboardSubtitle)
         heading.addView(headingText)
+        // Ikon sync di kanan judul: sinkron kuota Weekly/Bonus +
+        // foto avatar semua akun sekali ketuk, tetap di dashboard.
+        val syncBtn = smallButton("\u21bb") { startSyncAll() }.apply {
+            textSize = 22f
+            contentDescription = s(
+                "Sinkronkan kuota dan foto avatar semua akun",
+                "Sync quota and avatar photo for all accounts"
+            )
+            layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
+                .apply { marginStart = dp(10) }
+            setPadding(0, 0, 0, 0)
+        }
+        syncButton = syncBtn
+        heading.addView(syncBtn)
+        updateSyncButton()
         dashboardContent.addView(heading)
 
         accountSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1553,6 +1578,139 @@ class MainActivity : AppCompatActivity() {
         flushCookies()
         renderAccounts()
         nextBackgroundRefresh()
+    }
+
+    private fun updateSyncButton() {
+        val btn = syncButton ?: return
+        btn.text = "\u21bb"
+        btn.isEnabled = true
+        btn.alpha = if (syncInProgress) 0.55f else 1f
+        if (syncInProgress) {
+            if (btn.animation == null) {
+                btn.startAnimation(
+                    android.view.animation.RotateAnimation(
+                        0f, 360f,
+                        android.view.animation.Animation.RELATIVE_TO_SELF, 0.5f,
+                        android.view.animation.Animation.RELATIVE_TO_SELF, 0.5f
+                    ).apply {
+                        duration = 900L
+                        repeatCount =
+                            android.view.animation.Animation.INFINITE
+                        interpolator =
+                            android.view.animation.LinearInterpolator()
+                    }
+                )
+            }
+        } else {
+            btn.clearAnimation()
+            btn.rotation = 0f
+        }
+    }
+
+    /**
+     * Tombol sync dashboard: perbarui kuota Weekly/Bonus + foto
+     * avatar SEMUA akun berurutan dari sesi login masing-masing.
+     * Akun yang WebView-nya hidup dipaksa ambil ulang lewat bridge;
+     * akun lain dimuat di WebView tersembunyi satu per satu (pola
+     * refresh latar). Tidak pindah tampilan dari dashboard, tidak
+     * login/logout, akun aktif tidak diganti. Akun gagal tidak
+     * menghentikan akun lain dan cache lamanya tetap tampil.
+     * Satu sinkron jalan: ketukan berikutnya tidak menumpuk.
+     */
+    private fun startSyncAll() {
+        if (syncInProgress) {
+            toast(s(
+                "Sinkronisasi lagi jalan, tunggu selesai dulu.",
+                "Sync is already running, wait for it to finish."
+            ))
+            return
+        }
+        if (vpnState.blocked) {
+            toast(s(
+                "VPN lagi memblokir trafik, sinkronisasi ditunda.",
+                "VPN is blocking traffic, sync postponed."
+            ))
+            return
+        }
+        if (accounts.isEmpty()) return
+        // Hentikan antrean refresh latar otomatis supaya tidak
+        // berebut WebView tersembunyi dengan sinkron manual.
+        bgRefreshQueue.clear()
+        syncQueue.clear()
+        syncQueue.addAll(accounts.map { it.id })
+        syncSuccessCount = 0
+        syncFailCount = 0
+        syncInProgress = true
+        updateSyncButton()
+        toast(s(
+            "Menyinkronkan kuota + avatar ${accounts.size} akun\u2026",
+            "Syncing quota + avatar for ${accounts.size} accounts\u2026"
+        ))
+        nextSyncAccount()
+    }
+
+    private fun nextSyncAccount() {
+        val id = syncQueue.removeFirstOrNull()
+        if (id == null) {
+            syncInProgress = false
+            syncCurrentId = null
+            updateSyncButton()
+            renderAccounts()
+            toast(s(
+                "Sinkronisasi selesai: $syncSuccessCount berhasil, " +
+                    "$syncFailCount gagal.",
+                "Sync done: $syncSuccessCount succeeded, " +
+                    "$syncFailCount failed."
+            ))
+            return
+        }
+        val account = accounts.firstOrNull { it.id == id }
+        if (account == null || vpnState.blocked) {
+            syncFailCount++
+            nextSyncAccount()
+            return
+        }
+        syncCurrentId = id
+        syncQuotaSeen = false
+        val existing = webViews[id]
+        if (existing != null) {
+            existing.evaluateJavascript(
+                "window.__museSinkronPaksa && window.__museSinkronPaksa()",
+                null
+            )
+            mainHandler.postDelayed({ finishSyncAccount(id) }, 20_000L)
+        } else {
+            val web = createWebView(id)
+            web.visibility = View.INVISIBLE
+            syncHiddenWebView = web
+            if (::webContainer.isInitialized) {
+                webContainer.addView(
+                    web, 0,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+                blockedOverlay.bringToFront()
+            }
+            web.loadUrl(HOME_URL)
+            mainHandler.postDelayed({ finishSyncAccount(id) }, 30_000L)
+        }
+    }
+
+    private fun finishSyncAccount(id: String) {
+        if (syncCurrentId != id) return
+        if (syncQuotaSeen) syncSuccessCount++ else syncFailCount++
+        syncCurrentId = null
+        syncHiddenWebView?.let { web ->
+            (web.parent as? ViewGroup)?.removeView(web)
+            web.stopLoading()
+            web.destroy()
+        }
+        syncHiddenWebView = null
+        flushCookies()
+        renderAccounts()
+        nextSyncAccount()
     }
 
     private fun openDashboard() {
@@ -3297,6 +3455,14 @@ class MainActivity : AppCompatActivity() {
                     usageByAccount[accountId] = obj
                     persistProfileCache(accountId)
                     renderAccounts()
+                    if (syncCurrentId == accountId && !syncQuotaSeen) {
+                        syncQuotaSeen = true
+                        // Jeda singkat memberi avatar kesempatan ikut
+                        // dilaporkan sebelum lanjut akun berikutnya.
+                        mainHandler.postDelayed(
+                            { finishSyncAccount(accountId) }, 2_500L
+                        )
+                    }
                     if (bgRefreshAccountId == accountId && !bgRefreshQuotaSeen) {
                         bgRefreshQuotaSeen = true
                         // Jeda singkat memberi avatar kesempatan ikut
