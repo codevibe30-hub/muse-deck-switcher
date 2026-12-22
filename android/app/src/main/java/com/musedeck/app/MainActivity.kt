@@ -191,6 +191,10 @@ class MainActivity : AppCompatActivity() {
     private var syncHiddenWebView: WebView? = null
     private var syncSuccessCount = 0
     private var syncFailCount = 0
+    // Filter kategori dashboard: null = Semua, "" = Tanpa kategori,
+    // selain itu nama kategori. Bawaan YT/Affiliate/Microstock +
+    // kategori bebas buatan pengguna dari kartu akun.
+    private var categoryFilter: String? = null
     private val cloneLabel: String
         get() = when {
             packageName.endsWith("2") -> "2"
@@ -1780,9 +1784,187 @@ class MainActivity : AppCompatActivity() {
                 .apply { marginStart = dp(10) }
         })
         container.addView(topRow)
-        for (account in accounts.sortedByDescending { it.pinned }) container.addView(accountRow(account))
+        container.addView(categoryChipsRow())
+        val visible = visibleAccounts()
+        if (visible.isEmpty()) {
+            container.addView(label(
+                s("Tidak ada akun di kategori ini.",
+                  "No accounts in this category."),
+                13f, color = inkSecondary
+            ).apply { setPadding(dp(4), dp(10), dp(4), dp(10)) })
+        }
+        for (account in visible) container.addView(accountRow(account))
         accountArea.addView(container)
         updateActiveAccountLabel()
+    }
+
+    private fun defaultCategories() = listOf("YT", "Affiliate", "Microstock")
+
+    private fun allCategories(): List<String> {
+        val custom = accounts.map { it.category.trim() }
+            .filter { it.isNotBlank() && defaultCategories().none { d ->
+                d.equals(it, ignoreCase = true) } }
+            .distinctBy { it.lowercase() }
+            .sortedBy { it.lowercase() }
+        return defaultCategories() + custom
+    }
+
+    /**
+     * Urutan dashboard: berkategori di atas terkelompok urut
+     * kategorinya, belum berkategori selalu paling bawah. Di dalam
+     * kategori pin dihormati, lalu urutan asal (sort stabil).
+     */
+    private fun visibleAccounts(): List<Account> {
+        val order = allCategories()
+        fun groupRank(a: Account): Int {
+            val cat = a.category.trim()
+            if (cat.isBlank()) return Int.MAX_VALUE
+            val idx = order.indexOfFirst { it.equals(cat, ignoreCase = true) }
+            return if (idx >= 0) idx else order.size
+        }
+        val filtered = when (val f = categoryFilter) {
+            null -> accounts
+            "" -> accounts.filter { it.category.isBlank() }
+            else -> accounts.filter {
+                it.category.trim().equals(f, ignoreCase = true) }
+        }
+        return filtered.sortedWith(
+            compareBy<Account> { groupRank(it) }
+                .thenByDescending { it.pinned }
+        )
+    }
+
+    private fun styleCategoryChip(btn: Button, selected: Boolean,
+                                  highlighted: Boolean = false) {
+        btn.background = when {
+            highlighted -> glassAccentBg(18)
+            selected -> glassAccentBg(18)
+            else -> glassBg(18)
+        }
+        btn.setTextColor(if (selected || highlighted) Color.WHITE else accent)
+        btn.scaleX = if (highlighted) 1.12f else 1f
+        btn.scaleY = if (highlighted) 1.12f else 1f
+    }
+
+    /**
+     * Chip filter kategori + target drag kartu akun. Ketuk chip =
+     * saring daftar. Seret kartu akun (tekan lama) lalu lepas di
+     * chip = akun masuk kategori itu; lepas di luar = batal,
+     * tidak mengubah apa pun. Chip Semua bukan target kategori.
+     */
+    private fun categoryChipsRow(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(2), 0, dp(8))
+        }
+        fun chip(text: String, value: String?) {
+            val selected = categoryFilter == value
+            val btn = smallButton(text) {
+                categoryFilter = value
+                renderAccounts()
+            }.apply {
+                textSize = 13f
+                minHeight = dp(40)
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)
+                ).apply { marginEnd = dp(8) }
+                contentDescription = s(
+                    "Filter kategori $text, atau lepas kartu akun di sini",
+                    "Filter category $text, or drop an account card here"
+                )
+            }
+            styleCategoryChip(btn, selected)
+            if (value != null) {
+                btn.setOnDragListener { _, event ->
+                    when (event.action) {
+                        android.view.DragEvent.ACTION_DRAG_ENTERED -> {
+                            styleCategoryChip(btn, selected, highlighted = true)
+                            true
+                        }
+                        android.view.DragEvent.ACTION_DRAG_EXITED,
+                        android.view.DragEvent.ACTION_DRAG_ENDED -> {
+                            styleCategoryChip(btn, selected)
+                            true
+                        }
+                        android.view.DragEvent.ACTION_DROP -> {
+                            styleCategoryChip(btn, selected)
+                            val accountId = event.clipData
+                                ?.getItemAt(0)?.text?.toString()
+                            val account = accounts.firstOrNull {
+                                it.id == accountId }
+                            if (account != null) {
+                                setAccountCategory(account, value)
+                            }
+                            true
+                        }
+                        else -> true
+                    }
+                }
+            }
+            row.addView(btn)
+        }
+        chip(s("Semua", "All"), null)
+        for (cat in allCategories()) chip(cat, cat)
+        chip(s("Tanpa kategori", "No category"), "")
+        return android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(row)
+        }
+    }
+
+    private fun setAccountCategory(account: Account, raw: String) {
+        val clean = raw.trim().take(40)
+        account.category = defaultCategories()
+            .firstOrNull { it.equals(clean, ignoreCase = true) } ?: clean
+        store.saveAccounts(accounts)
+        renderAccounts()
+        toast(
+            if (account.category.isBlank()) s(
+                "${account.name} dilepas dari kategori.",
+                "${account.name} removed from its category.")
+            else s(
+                "${account.name} masuk kategori ${account.category}.",
+                "${account.name} moved to category ${account.category}.")
+        )
+    }
+
+    /** Menu kategori dari kartu akun (cadangan selain drag). */
+    private fun categoryDialog(account: Account) {
+        val options = allCategories() +
+            s("Tanpa kategori (lepas)", "No category (remove)") +
+            s("Kategori baru\u2026", "New category\u2026")
+        AlertDialog.Builder(this)
+            .setTitle(s("Kategori ${account.name}",
+                        "Category for ${account.name}"))
+            .setItems(options.toTypedArray()) { _, which ->
+                when {
+                    which < allCategories().size ->
+                        setAccountCategory(account, allCategories()[which])
+                    which == allCategories().size ->
+                        setAccountCategory(account, "")
+                    else -> {
+                        val input = EditText(this).apply {
+                            hint = s("Nama kategori, mis. Crypto",
+                                     "Category name, e.g. Crypto")
+                            setSingleLine(true)
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle(s("Kategori baru", "New category"))
+                            .setView(input)
+                            .setPositiveButton(s("Simpan", "Save")) { _, _ ->
+                                val v = input.text.toString().trim()
+                                if (v.isNotBlank()) {
+                                    setAccountCategory(account, v)
+                                }
+                            }
+                            .setNegativeButton(s("Batal", "Cancel"), null)
+                            .show()
+                    }
+                }
+            }
+            .setNegativeButton(s("Batal", "Cancel"), null)
+            .show()
     }
 
     /**
@@ -1966,6 +2148,25 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 .apply { bottomMargin = dp(6) }
             setOnClickListener { switchAccount(account.id) }
+            // Tekan lama lalu seret kartu ke chip kategori di atas:
+            // lepas di chip = masuk kategori itu, lepas di luar =
+            // batal. Ketuk biasa tetap masuk akun, scroll tetap
+            // jalan sebelum tekan lama terpicu.
+            setOnLongClickListener {
+                val clip = android.content.ClipData.newPlainText(
+                    "accountId", account.id)
+                alpha = 0.55f
+                startDragAndDrop(
+                    clip, View.DragShadowBuilder(this), account.id, 0)
+                true
+            }
+            setOnDragListener { v, event ->
+                if (event.action ==
+                    android.view.DragEvent.ACTION_DRAG_ENDED) {
+                    v.alpha = 1f
+                }
+                false
+            }
         }
         val head = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -2021,6 +2222,16 @@ class MainActivity : AppCompatActivity() {
             isSingleLine = true; maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
+        // Label kategori ringkas di bawah nama/status.
+        main.addView(label(
+            account.category.trim().ifBlank {
+                s("Tanpa kategori", "No category") },
+            11f, bold = true,
+            color = if (account.category.isBlank()) inkSecondary else accent
+        ).apply {
+            isSingleLine = true; maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
         head.addView(main)
         // Aksi sebaris kepala kartu (padat): pin/edit/hapus TIDAK
         // pernah pindah akun; hanya badan kartu yang pindah.
@@ -2033,6 +2244,9 @@ class MainActivity : AppCompatActivity() {
                 contentDescription = desc
                 layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
             }
+        head.addView(act("\ud83c\udff7", inkSecondary,
+            s("Kategori ${account.name}", "Category for ${account.name}")
+        ) { categoryDialog(account) })
         head.addView(act("\ud83d\udccc", inkSecondary,
             if (account.pinned) s("Lepas pin ${account.name}", "Unpin ${account.name}")
             else s("Pin ${account.name} ke atas", "Pin ${account.name} to top")

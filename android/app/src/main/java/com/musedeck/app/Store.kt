@@ -26,7 +26,9 @@ data class Account(
     /** WebView dimatikan hemat RAM; sesi profil tetap tersimpan. */
     var sleeping: Boolean = false,
     /** Dipin: tampil paling atas, tidak pindah akun. */
-    var pinned: Boolean = false
+    var pinned: Boolean = false,
+    /** Kategori dashboard (YT/Affiliate/Microstock/bebas). Kosong = tanpa kategori. */
+    var category: String = ""
 )
 
 /** Profil VPN: metadata aman untuk UI. Isi .conf tidak ada di sini. */
@@ -66,7 +68,8 @@ class Store(context: Context) {
                         it.name == o.optString("sessionStatus", "")
                     } ?: SessionStatus.NOT_OPENED,
                     o.optBoolean("sleeping", false),
-                    o.optBoolean("pinned", false)
+                    o.optBoolean("pinned", false),
+                    o.optString("category", "").trim().take(40)
                 )
             }
         } catch (e: Exception) {
@@ -87,6 +90,7 @@ class Store(context: Context) {
                     .put("sessionStatus", a.sessionStatus.name)
                     .put("sleeping", a.sleeping)
                     .put("pinned", a.pinned)
+                    .put("category", a.category)
             )
         }
         prefs.edit().putString(KEY_ACCOUNTS, arr.toString()).apply()
