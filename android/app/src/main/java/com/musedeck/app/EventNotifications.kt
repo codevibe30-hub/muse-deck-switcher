@@ -145,6 +145,55 @@ object EventNotifications {
         }
     }
 
+    /**
+     * Pesan selesai / kartu approval menunggu di satu akun.
+     * Ketuk notifikasi membuka aplikasi langsung ke akun itu.
+     * ID per akun: notif baru akun yang sama menggantikan yang
+     * lama, tidak menumpuk.
+     */
+    fun notifyAccountEvent(
+        context: Context,
+        store: Store,
+        accountId: String,
+        accountName: String,
+        approval: Boolean
+    ) {
+        if (!store.notifyMessages) return
+        val id = indonesian(store)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_OPEN_ACCOUNT_ID, accountId)
+        }
+        post(
+            context, store,
+            notificationId = 4000 + (accountId.hashCode() and 0x3FF),
+            channelBase = "messages",
+            channelName = if (id) "Pesan & approval" else "Messages & approvals",
+            title = if (approval) {
+                if (id) "Kartu approval menunggu \u2014 $accountName"
+                else "Approval card waiting \u2014 $accountName"
+            } else {
+                if (id) "Pesan baru \u2014 $accountName"
+                else "New message \u2014 $accountName"
+            },
+            body = if (approval) {
+                if (id) "Ada kartu izin yang menunggu keputusanmu. " +
+                    "Ketuk untuk membuka akun ini."
+                else "A permission card is waiting for your decision. " +
+                    "Tap to open this account."
+            } else {
+                if (id) "Agent selesai menjawab. Ketuk untuk membuka " +
+                    "akun ini."
+                else "The agent finished replying. Tap to open " +
+                    "this account."
+            },
+            priority = NotificationCompat.PRIORITY_HIGH,
+            importance = NotificationManager.IMPORTANCE_HIGH,
+            contentIntent = openIntent
+        )
+    }
+
     private fun indonesian(store: Store): Boolean =
         resolveUiLanguage(store.uiLanguageRaw, null) == UiLanguage.INDONESIAN
 

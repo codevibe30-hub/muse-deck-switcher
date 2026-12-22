@@ -13,6 +13,11 @@
       izin runtime hanya diminta saat pengguna menyalakannya.
     -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Pemantau pesan/approval di latar: foreground service dataSync,
+         hanya saat aplikasi di belakang layar. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!--
       Mikrofon/kamera hanya untuk voice input / kamera muse.ai, dan hanya
       setelah pengguna menyetujui dialog izin di dalam aplikasi (per akun)
@@ -60,6 +65,11 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <service
+            android:name=".WatchService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!--
           WireGuard tunnel library service. The library merges its own

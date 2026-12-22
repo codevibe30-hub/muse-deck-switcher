@@ -195,6 +195,11 @@ class MainActivity : AppCompatActivity() {
     // selain itu nama kategori. Bawaan YT/Affiliate/Microstock +
     // kategori bebas buatan pengguna dari kartu akun.
     private var categoryFilter: String? = null
+    // Notif latar: status bot per akun dari bridge + anti-spam.
+    private var appInForeground = true
+    private val lastBotStateByAccount = mutableMapOf<String, String>()
+    private val lastNotifyAtByAccount = mutableMapOf<String, Long>()
+    private var notifyPermissionInitialAsk = false
     private val cloneLabel: String
         get() = when {
             packageName.endsWith("2") -> "2"
@@ -485,7 +490,11 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             )
-            notificationsDialog()
+            if (notifyPermissionInitialAsk) {
+                notifyPermissionInitialAsk = false
+            } else {
+                notificationsDialog()
+            }
         }
 
     // Runtime permission Android (RECORD_AUDIO/CAMERA), diminta HANYA
@@ -646,6 +655,9 @@ class MainActivity : AppCompatActivity() {
         // (activeAccountId + sesi utuh di belakang dashboard);
         // ketuk akun di dashboard untuk masuk seperti biasa.
         openDashboard()
+        // Dibuka dari ketukan notifikasi: langsung ke akun itu,
+        // mengalahkan aturan dashboard-pertama.
+        openAccountFromIntent(intent)
         renderState()
         // Halaman uji emulator (debug saja): origin muse.ai supaya
         // getUserMedia memicu dialog izin native yang sama seperti
@@ -712,6 +724,55 @@ class MainActivity : AppCompatActivity() {
         val next = ((current + delta) % accounts.size + accounts.size) %
             accounts.size
         switchAccount(accounts[next].id)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        appInForeground = true
+        // Aplikasi di depan: pemantau latar tidak perlu jalan.
+        WatchService.stop(this)
+        // Izin notifikasi Android 13+: minta sekali di awal bila
+        // notif pesan/approval nyala, supaya notif latar bisa
+        // keluar. Ditolak = tidak diminta berulang-ulang.
+        if (::store.isInitialized && store.notifyMessages &&
+            !store.notifyPermissionAsked &&
+            Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(
+                this, android.Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            store.notifyPermissionAsked = true
+            notifyPermissionInitialAsk = true
+            eventNotificationPermissionLauncher.launch(
+                android.Manifest.permission.POST_NOTIFICATIONS
+            )
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        appInForeground = false
+        // Ke belakang layar: nyalakan pemantau latar supaya
+        // proses + WebView akun tetap hidup dan bridge tetap
+        // bisa melaporkan approval/pesan selesai. WebView TIDAK
+        // di-pause di sini, timer JS-nya harus tetap jalan.
+        if (::store.isInitialized && store.notifyMessages) {
+            WatchService.start(this)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openAccountFromIntent(intent)
+    }
+
+    /** Ketuk notifikasi pesan/approval: buka akun terkait. */
+    private fun openAccountFromIntent(intent: Intent?) {
+        val id = intent?.getStringExtra(EXTRA_OPEN_ACCOUNT_ID) ?: return
+        intent.removeExtra(EXTRA_OPEN_ACCOUNT_ID)
+        if (!mainUiStarted) return
+        if (accounts.any { it.id == id }) switchAccount(id)
     }
 
     override fun onDestroy() {
@@ -3695,7 +3756,9 @@ class MainActivity : AppCompatActivity() {
                 renderAccounts()
             }
         }
-        @JavascriptInterface fun reportStatus(a: String, b: String) {}
+        @JavascriptInterface fun reportStatus(a: String, b: String) {
+            mainHandler.post { onBotState(accountId, b) }
+        }
         @JavascriptInterface fun reportUsageStatus(a: String, b: String) {}
         @JavascriptInterface fun reportIdentityStatus(a: String, b: String) {}
         @JavascriptInterface fun reportAutoApproved(label: String) {
@@ -3726,6 +3789,8 @@ class MainActivity : AppCompatActivity() {
                 val o = JSONObject(json)
                 when (o.optString("type")) {
                     "autoApproved" -> reportAutoApproved(o.optString("label"))
+                    "status" -> reportStatus(
+                        o.optString("authState"), o.optString("botState"))
                     "quota" -> reportQuota(o.optString("quotaJson"))
                     "identity" -> reportIdentity(o.optString("avatar"), o.optString("email"))
                     "installed" -> {
@@ -3740,6 +3805,30 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) { }
         }
+    }
+
+    /**
+     * Status bot per akun dari bridge: needs_auth = kartu approval
+     * menunggu, working -> idle = agent selesai menjawab (pesan
+     * baru). Notifikasi hanya saat aplikasi di belakang layar,
+     * dedupe per akun maks 1x per menit per jenis supaya tidak
+     * spam. Di depan layar pengguna sudah melihatnya sendiri.
+     */
+    private fun onBotState(accountId: String, botState: String) {
+        val prev = lastBotStateByAccount[accountId]
+        lastBotStateByAccount[accountId] = botState
+        if (appInForeground || prev == null || prev == botState) return
+        val approval = botState == "needs_auth"
+        val done = prev == "working" && botState == "idle"
+        if (!approval && !done) return
+        val key = accountId + if (approval) ":approval" else ":done"
+        val now = System.currentTimeMillis()
+        if (now - (lastNotifyAtByAccount[key] ?: 0L) < 60_000L) return
+        lastNotifyAtByAccount[key] = now
+        val account = accounts.firstOrNull { it.id == accountId } ?: return
+        EventNotifications.notifyAccountEvent(
+            this, store, accountId, account.name, approval
+        )
     }
 
     private fun injectSwitcherBridge(web: WebView) {
@@ -6350,7 +6439,10 @@ class MainActivity : AppCompatActivity() {
                     "bawaan mati. Notifikasi pembaruan berkala diatur " +
                     "di Beranda, lalu Pengaturan, lalu Pembaruan. Semua butuh izin notifikasi " +
                     "Android; menyalakan pilihan di sini akan " +
-                    "memintanya bila belum diberikan.",
+                    "memintanya bila belum diberikan. Supaya notif " +
+                    "latar tidak dibunuh sistem, izinkan notifikasi " +
+                    "Deck dan set baterai Deck ke tanpa batasan di " +
+                    "Pengaturan HP, Aplikasi, Muse Deck Switcher.",
                 "System notifications for app events. Sound is off " +
                     "by default. Periodic update notifications are " +
                     "set in Home, then Settings, then Updates. All of these need Android's " +
@@ -6366,7 +6458,11 @@ class MainActivity : AppCompatActivity() {
                     "Download finished (custom folder)") +
                     mark(store.notifyDownloads),
                 s("Suara notifikasi", "Notification sound") +
-                    mark(store.notifySound)
+                    mark(store.notifySound),
+                s(
+                    "Pesan & approval saat di belakang layar",
+                    "Messages & approvals while in background"
+                ) + mark(store.notifyMessages)
             ),
             negativeLabel = s("Tutup", "Close")
         ) { which ->
@@ -6379,9 +6475,14 @@ class MainActivity : AppCompatActivity() {
                     store.notifyDownloads = !store.notifyDownloads
                     store.notifyDownloads
                 }
-                else -> {
+                2 -> {
                     store.notifySound = !store.notifySound
                     store.notifySound
+                }
+                else -> {
+                    store.notifyMessages = !store.notifyMessages
+                    if (!store.notifyMessages) WatchService.stop(this)
+                    store.notifyMessages
                 }
             }
             if (turningOn && Build.VERSION.SDK_INT >= 33 &&
@@ -6999,6 +7100,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        const val EXTRA_OPEN_ACCOUNT_ID = "openAccountId"
         private const val MAX_DOWNLOAD_BYTES = 1024L * 1024 * 1024
 
         // Document-start, every frame: (1) remember Blob objects

@@ -523,6 +523,19 @@ class Store(context: Context) {
             .apply()
     }
 
+    /** Notifikasi pesan selesai / kartu approval menunggu saat
+     *  aplikasi di belakang layar. Bawaan nyala (tetap butuh izin
+     *  notifikasi Android dari pengguna). */
+    var notifyMessages: Boolean
+        get() = prefs.getBoolean(KEY_NOTIFY_MESSAGES, true)
+        set(value) = prefs.edit().putBoolean(KEY_NOTIFY_MESSAGES, value).apply()
+
+    /** Izin notifikasi sudah pernah diminta sekali di awal. */
+    var notifyPermissionAsked: Boolean
+        get() = prefs.getBoolean(KEY_NOTIFY_PERMISSION_ASKED, false)
+        set(value) = prefs.edit()
+            .putBoolean(KEY_NOTIFY_PERMISSION_ASKED, value).apply()
+
     var notifyDownloads: Boolean
         get() = prefs.getBoolean(KEY_NOTIFY_DOWNLOAD, true)
         set(value) = prefs.edit().putBoolean(KEY_NOTIFY_DOWNLOAD, value).apply()
@@ -584,6 +597,8 @@ class Store(context: Context) {
         private const val KEY_DOWNLOAD_TREE = "downloadTreeUri"
         private const val KEY_NOTIFY_VPN = "notifyVpnEvents"
         private const val KEY_NOTIFY_DOWNLOAD = "notifyDownloads"
+        private const val KEY_NOTIFY_MESSAGES = "notifyMessages"
+        private const val KEY_NOTIFY_PERMISSION_ASKED = "notifyPermissionAsked"
         private const val KEY_NOTIFY_SOUND = "notifySound"
         private const val KEY_RECENT_DOWNLOADS = "recentDownloads"
     }
