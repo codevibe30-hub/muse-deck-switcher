@@ -106,6 +106,34 @@ class Store(context: Context) {
         set(value) = prefs.edit().putString(KEY_HEADING_LABEL, value).apply()
 
     /**
+     * Daftar kategori dashboard yang dikelola pengguna (v1.1.5).
+     * Disimpan terpisah dari akun supaya kategori kosong tetap ada
+     * sebagai chip + target drag, dan kategori bawaan pun bisa
+     * diedit/dihapus. Null = belum pernah disimpan (instalasi lama
+     * sebelum v1.1.5): pemanggil menginisialisasi dari bawaan +
+     * kategori yang sudah nempel di akun, lalu menyimpan.
+     */
+    fun loadCategories(): MutableList<String>? {
+        val raw = prefs.getString(KEY_CATEGORIES, null) ?: return null
+        return try {
+            val arr = JSONArray(raw)
+            MutableList(arr.length()) { i ->
+                arr.optString(i, "").trim().take(40)
+            }.filter { it.isNotBlank() }
+                .distinctBy { it.lowercase() }
+                .toMutableList()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun saveCategories(categories: List<String>) {
+        val arr = JSONArray()
+        for (c in categories) arr.put(c)
+        prefs.edit().putString(KEY_CATEGORIES, arr.toString()).apply()
+    }
+
+    /**
      * Auto approve izin alat (paritas Indo, bawaan mati). Persisten
      * di SharedPreferences: selamat restart + install-over update,
      * tidak ikut akun, jadi ganti akun tidak mematikannya.
@@ -580,6 +608,7 @@ class Store(context: Context) {
         private const val KEY_ACCOUNTS = "accounts"
         private const val KEY_ACTIVE_ACCOUNT = "activeAccountId"
         private const val KEY_HEADING_LABEL = "heading_label"
+        private const val KEY_CATEGORIES = "categories"
         private const val KEY_PROFILES = "profiles"
         private const val KEY_SELECTED_PROFILE = "selectedProfileId"
         private const val KEY_VPN_DESIRED = "vpnDesiredOn"

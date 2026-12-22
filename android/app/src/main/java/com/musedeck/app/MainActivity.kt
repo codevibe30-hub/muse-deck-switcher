@@ -109,6 +109,8 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var accounts = mutableListOf<Account>()
+    /** Kategori dashboard terkelola (v1.1.5), persisten di Store. */
+    private var categories = mutableListOf<String>()
     private var profiles = mutableListOf<VpnProfile>()
     private var activeAccountId: String? = null
     private val webViews = mutableMapOf<String, WebView>()
@@ -541,6 +543,7 @@ class MainActivity : AppCompatActivity() {
             WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
 
         accounts = store.loadAccounts()
+        categories = loadCategories()
         // Akun bawaan pertama dibuat di startMainUi(), sesudah bahasa
         // dipilih: namanya mengikuti bahasa pilihan, dan kalau aplikasi
         // ditutup di layar pilih bahasa/tour, launch berikutnya tetap
@@ -1861,13 +1864,196 @@ class MainActivity : AppCompatActivity() {
 
     private fun defaultCategories() = listOf("YT", "Affiliate", "Microstock")
 
-    private fun allCategories(): List<String> {
-        val custom = accounts.map { it.category.trim() }
-            .filter { it.isNotBlank() && defaultCategories().none { d ->
-                d.equals(it, ignoreCase = true) } }
-            .distinctBy { it.lowercase() }
-            .sortedBy { it.lowercase() }
-        return defaultCategories() + custom
+    /**
+     * Muat daftar kategori persisten. Instalasi lama (belum ada
+     * daftar tersimpan) diinisialisasi dari bawaan + kategori bebas
+     * yang sudah nempel di akun, persis tampilan v1.1.4, lalu
+     * disimpan. Kategori akun yang tidak ada di daftar (mis. data
+     * pulih) digabung masuk supaya tidak ada akun yatim kategori.
+     */
+    private fun loadCategories(): MutableList<String> {
+        val stored = store.loadCategories()
+        val base = stored ?: run {
+            val custom = accounts.map { it.category.trim() }
+                .filter { it.isNotBlank() && defaultCategories().none { d ->
+                    d.equals(it, ignoreCase = true) } }
+                .distinctBy { it.lowercase() }
+                .sortedBy { it.lowercase() }
+            (defaultCategories() + custom).toMutableList()
+        }
+        var changed = stored == null
+        for (account in accounts) {
+            val cat = account.category.trim()
+            if (cat.isNotBlank() &&
+                base.none { it.equals(cat, ignoreCase = true) }) {
+                base.add(cat)
+                changed = true
+            }
+        }
+        if (changed) store.saveCategories(base)
+        return base
+    }
+
+    private fun allCategories(): List<String> = categories.toList()
+
+    /** Nama kanonis kategori yang sudah ada, atau null bila baru. */
+    private fun existingCategory(raw: String): String? {
+        val clean = raw.trim().take(40)
+        if (clean.isBlank()) return null
+        return categories.firstOrNull { it.equals(clean, ignoreCase = true) }
+    }
+
+    /** Tambah kategori (kosong pun tampil). True bila benar baru. */
+    private fun addCategory(raw: String): String? {
+        val clean = raw.trim().take(40)
+        if (clean.isBlank()) return null
+        existingCategory(clean)?.let { return it }
+        categories.add(clean)
+        store.saveCategories(categories)
+        return clean
+    }
+
+    private fun addCategoryDialog() {
+        val input = EditText(this).apply {
+            hint = s("Nama kategori, mis. Crypto",
+                     "Category name, e.g. Crypto")
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(s("Tambah kategori", "Add category"))
+            .setView(input)
+            .setPositiveButton(s("Tambah", "Add")) { _, _ ->
+                val v = input.text.toString().trim()
+                if (v.isBlank()) return@setPositiveButton
+                val existed = existingCategory(v) != null
+                val added = addCategory(v)
+                renderAccounts()
+                toast(
+                    if (existed) s(
+                        "Kategori $added sudah ada.",
+                        "Category $added already exists.")
+                    else s(
+                        "Kategori $added ditambahkan. Seret kartu akun ke chip-nya.",
+                        "Category $added added. Drag an account card onto its chip.")
+                )
+            }
+            .setNegativeButton(s("Batal", "Cancel"), null)
+            .show()
+    }
+
+    /** Menu kelola satu kategori: ganti nama / hapus. */
+    private fun manageCategoryDialog(category: String) {
+        val count = accounts.count {
+            it.category.trim().equals(category, ignoreCase = true) }
+        AlertDialog.Builder(this)
+            .setTitle(s("Kategori $category", "Category $category"))
+            .setItems(arrayOf(
+                s("Ganti nama\u2026", "Rename\u2026"),
+                s("Hapus kategori", "Delete category")
+            )) { _, which ->
+                if (which == 0) renameCategoryDialog(category)
+                else deleteCategoryDialog(category, count)
+            }
+            .setNegativeButton(s("Batal", "Cancel"), null)
+            .show()
+    }
+
+    private fun renameCategoryDialog(category: String) {
+        val input = EditText(this).apply {
+            setText(category)
+            setSelection(text.length)
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(s("Ganti nama kategori", "Rename category"))
+            .setView(input)
+            .setPositiveButton(s("Simpan", "Save")) { _, _ ->
+                val v = input.text.toString().trim().take(40)
+                if (v.isBlank() ||
+                    v.equals(category, ignoreCase = true)) {
+                    return@setPositiveButton
+                }
+                val clash = existingCategory(v)
+                if (clash != null) {
+                    toast(s(
+                        "Kategori $clash sudah ada, nama tidak diganti.",
+                        "Category $clash already exists, not renamed."))
+                    return@setPositiveButton
+                }
+                val idx = categories.indexOfFirst {
+                    it.equals(category, ignoreCase = true) }
+                if (idx >= 0) categories[idx] = v
+                for (account in accounts) {
+                    if (account.category.trim()
+                            .equals(category, ignoreCase = true)) {
+                        account.category = v
+                    }
+                }
+                if (categoryFilter?.equals(category, ignoreCase = true) == true) {
+                    categoryFilter = v
+                }
+                store.saveCategories(categories)
+                store.saveAccounts(accounts)
+                renderAccounts()
+                toast(s(
+                    "Kategori $category jadi $v.",
+                    "Category $category renamed to $v."))
+            }
+            .setNegativeButton(s("Batal", "Cancel"), null)
+            .show()
+    }
+
+    private fun deleteCategoryDialog(category: String, count: Int) {
+        AlertDialog.Builder(this)
+            .setTitle(s("Hapus kategori $category?",
+                        "Delete category $category?"))
+            .setMessage(
+                if (count == 0) s(
+                    "Kategori ini kosong, langsung terhapus.",
+                    "This category is empty and will be deleted.")
+                else s(
+                    "$count akun di dalamnya pindah ke Tanpa kategori, " +
+                        "akunnya tidak ikut terhapus.",
+                    "$count account(s) in it move to No category; " +
+                        "the accounts themselves are not deleted."))
+            .setPositiveButton(s("Hapus", "Delete")) { _, _ ->
+                categories.removeAll {
+                    it.equals(category, ignoreCase = true) }
+                for (account in accounts) {
+                    if (account.category.trim()
+                            .equals(category, ignoreCase = true)) {
+                        account.category = ""
+                    }
+                }
+                if (categoryFilter?.equals(category, ignoreCase = true) == true) {
+                    categoryFilter = null
+                }
+                store.saveCategories(categories)
+                store.saveAccounts(accounts)
+                renderAccounts()
+                toast(s(
+                    "Kategori $category dihapus.",
+                    "Category $category deleted."))
+            }
+            .setNegativeButton(s("Batal", "Cancel"), null)
+            .show()
+    }
+
+    /** Daftar semua kategori untuk dikelola (dari menu kartu akun). */
+    private fun manageCategoriesDialog() {
+        val options = allCategories() +
+            s("Tambah kategori\u2026", "Add category\u2026")
+        AlertDialog.Builder(this)
+            .setTitle(s("Kelola kategori", "Manage categories"))
+            .setItems(options.toTypedArray()) { _, which ->
+                if (which < allCategories().size) {
+                    manageCategoryDialog(allCategories()[which])
+                } else {
+                    addCategoryDialog()
+                }
+            }
+            .setNegativeButton(s("Batal", "Cancel"), null)
+            .show()
     }
 
     /**
@@ -1918,19 +2104,31 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(2), 0, dp(8))
         }
-        fun chip(text: String, value: String?) {
+        fun chip(text: String, value: String?, manage: String? = null) {
             val selected = categoryFilter == value
             val btn = smallButton(text) {
                 categoryFilter = value
                 renderAccounts()
             }.apply {
+                if (manage != null) {
+                    // Tekan lama chip kategori = ganti nama / hapus.
+                    setOnLongClickListener {
+                        manageCategoryDialog(manage)
+                        true
+                    }
+                }
                 textSize = 13f
                 minHeight = dp(40)
                 setPadding(dp(14), dp(6), dp(14), dp(6))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)
                 ).apply { marginEnd = dp(8) }
-                contentDescription = s(
+                contentDescription = if (manage != null) s(
+                    "Filter kategori $text, lepas kartu akun di sini, " +
+                        "tekan lama untuk ganti nama atau hapus",
+                    "Filter category $text, drop an account card here, " +
+                        "long-press to rename or delete"
+                ) else s(
                     "Filter kategori $text, atau lepas kartu akun di sini",
                     "Filter category $text, or drop an account card here"
                 )
@@ -1966,8 +2164,21 @@ class MainActivity : AppCompatActivity() {
             row.addView(btn)
         }
         chip(s("Semua", "All"), null)
-        for (cat in allCategories()) chip(cat, cat)
+        for (cat in allCategories()) chip(cat, cat, manage = cat)
         chip(s("Tanpa kategori", "No category"), "")
+        // Chip + : tambah kategori langsung dari dashboard,
+        // kategori kosong tetap tampil + jadi target drag.
+        val addBtn = smallButton("+") { addCategoryDialog() }.apply {
+            textSize = 16f
+            minHeight = dp(40)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)
+            ).apply { marginEnd = dp(8) }
+            contentDescription = s("Tambah kategori", "Add category")
+        }
+        styleCategoryChip(addBtn, selected = false)
+        row.addView(addBtn)
         return android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(row)
@@ -1976,8 +2187,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun setAccountCategory(account: Account, raw: String) {
         val clean = raw.trim().take(40)
-        account.category = defaultCategories()
-            .firstOrNull { it.equals(clean, ignoreCase = true) } ?: clean
+        // Kategori baru dari kartu akun ikut masuk daftar terkelola.
+        account.category = if (clean.isBlank()) "" else
+            addCategory(clean) ?: clean
         store.saveAccounts(accounts)
         renderAccounts()
         toast(
@@ -1994,7 +2206,8 @@ class MainActivity : AppCompatActivity() {
     private fun categoryDialog(account: Account) {
         val options = allCategories() +
             s("Tanpa kategori (lepas)", "No category (remove)") +
-            s("Kategori baru\u2026", "New category\u2026")
+            s("Kategori baru\u2026", "New category\u2026") +
+            s("Kelola kategori\u2026", "Manage categories\u2026")
         AlertDialog.Builder(this)
             .setTitle(s("Kategori ${account.name}",
                         "Category for ${account.name}"))
@@ -2004,6 +2217,8 @@ class MainActivity : AppCompatActivity() {
                         setAccountCategory(account, allCategories()[which])
                     which == allCategories().size ->
                         setAccountCategory(account, "")
+                    which == allCategories().size + 2 ->
+                        manageCategoriesDialog()
                     else -> {
                         val input = EditText(this).apply {
                             hint = s("Nama kategori, mis. Crypto",
