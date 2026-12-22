@@ -626,6 +626,12 @@ class MainActivity : AppCompatActivity() {
             showAccount(activeAccountId!!, loadHome = true)
             refreshDirectIp()
         }
+        // Perintah Baginda Raja: pertama kali aplikasi dibuka
+        // (cold start) harus langsung di dashboard Beranda, bukan
+        // WebView akun terakhir. Akun aktif terakhir tetap diingat
+        // (activeAccountId + sesi utuh di belakang dashboard);
+        // ketuk akun di dashboard untuk masuk seperti biasa.
+        openDashboard()
         renderState()
         // Halaman uji emulator (debug saja): origin muse.ai supaya
         // getUserMedia memicu dialog izin native yang sama seperti
