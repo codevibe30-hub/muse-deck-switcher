@@ -248,15 +248,17 @@ class MainActivity : AppCompatActivity() {
         get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
-    // Token DESIGN.md (Apple-style): satu aksen, canvas tenang, tanpa slop.
-    private val canvas get() = if (night) Color.parseColor("#000000") else Color.parseColor("#f5efe3")
-    private val card get() = if (night) Color.parseColor("#111318") else Color.parseColor("#fffaf0")
+    // Dark Solid Minimalis (pilihan Baginda Raja 2026-12-22):
+    // hitam/abu gelap solid, tanpa kaca, tanpa gradien. Light ikut
+    // minimal solid terang.
+    private val canvas get() = if (night) Color.parseColor("#0b0b0d") else Color.parseColor("#f5f5f7")
+    private val card get() = if (night) Color.parseColor("#17181c") else Color.parseColor("#ffffff")
     private val ink get() = if (night) Color.parseColor("#f5f5f7") else Color.parseColor("#1d1d1f")
     private val inkSecondary
         get() = if (night) Color.argb(166, 245, 245, 247) else Color.argb(153, 0, 0, 0)
     private val accent get() = Color.parseColor("#2f7bff")
     private val hairline
-        get() = if (night) Color.argb(36, 255, 255, 255) else Color.argb(20, 0, 0, 0)
+        get() = if (night) Color.parseColor("#26272d") else Color.parseColor("#e3e3e8")
     private val fillControl get() = Color.argb(31, 120, 120, 128)
     private val success get() = Color.parseColor("#34c759")
     private val danger get() = Color.parseColor("#ff3b30")
@@ -273,78 +275,45 @@ class MainActivity : AppCompatActivity() {
         }
 
     /**
-     * Glassmorphism ala iOS Liquid Glass (perintah Baginda Raja
-     * 2026-12-21): permukaan kaca buram tembus pandang — gradien
-     * putih transparan, highlight tepi terang 1dp, sudut membulat
-     * besar. Tanpa blur backdrop per-frame (berat di dashboard 13
-     * akun); kesan buram dari gradien + translusensi di atas latar
-     * gradien dashboard. Alpha cukup pekat supaya teks tetap
-     * kontras di Dark maupun Light.
+     * Permukaan solid minimalis: kartu abu gelap solid di Dark,
+     * putih solid di Light, garis tepi tipis. Tanpa blur kaca,
+     * tanpa transparansi, tanpa gradien (Baginda Raja menolak
+     * glassmorphism 2026-12-22, memilih Dark Solid Minimalis).
+     * Nama fungsi dipertahankan supaya semua pemanggil tidak berubah.
      */
     private fun glassBg(
         radiusDp: Int,
         selected: Boolean = false,
         pekat: Boolean = false
-    ): GradientDrawable =
-        GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            // pekat: permukaan melayang di atas halaman WebView
-            // (bar bawah, popup) — lebih buram pekat supaya teks
-            // tetap terbaca di atas isi halaman apa pun.
-            if (night && pekat) intArrayOf(
-                Color.argb(215, 52, 58, 74),
-                Color.argb(198, 30, 33, 44)
-            ) else if (night) intArrayOf(
-                Color.argb(if (selected) 84 else 56, 255, 255, 255),
-                Color.argb(if (selected) 40 else 20, 255, 255, 255)
-            ) else intArrayOf(
-                Color.argb(
-                    when { pekat -> 238; selected -> 205; else -> 165 },
-                    255, 255, 255
-                ),
-                Color.argb(
-                    when { pekat -> 222; selected -> 130; else -> 96 },
-                    255, 255, 255
-                )
-            )
-        ).apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(radiusDp).toFloat()
-            setStroke(
-                dp(1),
-                when {
-                    selected -> accent
-                    night -> Color.argb(96, 255, 255, 255)
-                    else -> Color.argb(170, 255, 255, 255)
-                }
-            )
-        }
-
-    /** Kaca biru untuk aksi utama (Tambah akun, Beranda aktif). */
-    private fun glassAccentBg(radiusDp: Int): GradientDrawable =
-        GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(
-                Color.argb(225, 84, 156, 255),
-                Color.argb(200, 24, 104, 235)
-            )
-        ).apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(radiusDp).toFloat()
-            setStroke(dp(1), Color.argb(140, 255, 255, 255))
-        }
-
-    /** Latar gradien lembut dashboard supaya kaca terbaca tembus. */
-    private fun dashboardBg(): GradientDrawable = GradientDrawable(
-        GradientDrawable.Orientation.TL_BR,
-        if (night) intArrayOf(
-            Color.parseColor("#101a33"), Color.parseColor("#05070d"),
-            Color.parseColor("#160f24")
-        ) else intArrayOf(
-            Color.parseColor("#f6e7d2"), Color.parseColor("#eef3ff"),
-            Color.parseColor("#f3e9f7")
+    ): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(minOf(radiusDp, 16)).toFloat()
+        setColor(
+            when {
+                selected && night -> Color.parseColor("#1d2738")
+                selected -> Color.parseColor("#e8f0fe")
+                pekat && night -> Color.parseColor("#1c1d21")
+                pekat -> Color.parseColor("#ffffff")
+                night -> Color.parseColor("#17181c")
+                else -> Color.parseColor("#ffffff")
+            }
         )
-    )
+        setStroke(dp(1), if (selected) accent else hairline)
+    }
+
+    /** Aksen biru solid untuk aksi utama (Tambah akun, Beranda aktif). */
+    private fun glassAccentBg(radiusDp: Int): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(minOf(radiusDp, 16)).toFloat()
+            setColor(accent)
+        }
+
+    /** Latar dashboard solid, tanpa gradien. */
+    private fun dashboardBg(): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        setColor(canvas)
+    }
 
     // ---------------- Activity result launchers ----------------
 

@@ -10,5 +10,10 @@
         <item name="android:statusBarColor">#f5f5f7</item>
         <item name="android:navigationBarColor">#f5f5f7</item>
         <item name="android:windowLightStatusBar">true</item>
+            <item name="alertDialogTheme">@style/Theme.MuseDeck.Dialog</item>
+    </style>
+    <style name="Theme.MuseDeck.Dialog" parent="Theme.AppCompat.DayNight.Dialog.Alert">
+        <item name="android:windowBackground">#ffffff</item>
+        <item name="android:textColorPrimary">#1d1d1f</item>
     </style>
 </resources>
