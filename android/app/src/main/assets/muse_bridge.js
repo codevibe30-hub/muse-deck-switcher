@@ -94,6 +94,19 @@
     } catch (_) {}
   }
 
+  // Email akun: laporkan SEGERA saat pertama terbaca, jangan
+  // menunggu probe avatar berikutnya (akar "Gmail: belum kebaca"
+  // padahal akun ON sudah dibuka: apiEmail bisa terbaca sesudah
+  // tryAvatar selesai dan tidak pernah terkirim).
+  function setApiEmail(v) {
+    if (typeof v !== "string") return;
+    const bersih = v.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(bersih)) return;
+    if (apiEmail === bersih) return;
+    apiEmail = bersih;
+    reportIdentitySafe("");
+  }
+
   function reportIdentityStatus(state, reason, force) {
     try {
       const key = state + "|" + (reason || "");
@@ -221,10 +234,10 @@
     }
   }
 
-  function inspectNode(node, depth) {
+  function inspectNode(node, depth, konteksAkun) {
     if (!node || typeof node !== "object" || depth > 10) return;
     if (Array.isArray(node)) {
-      for (let i = 0; i < node.length && i < 30; i++) inspectNode(node[i], depth + 1);
+      for (let i = 0; i < node.length && i < 30; i++) inspectNode(node[i], depth + 1, konteksAkun);
       return;
     }
     const s = (node.subscription && typeof node.subscription === "object" && node.subscription.usage)
@@ -300,6 +313,10 @@
           const a = parseFloat(frac[1].replace(",", "."));
           const b = parseFloat(frac[2].replace(",", "."));
           if (b > 0 && Number.isFinite(a)) {
+            // Absolut HANYA dari label tampilan halaman sendiri
+            // (satuan yang memang dilihat pengguna). Penanda ini
+            // yang membedakannya dari angka mentah topup di bawah.
+            extra.bonusAbsolut = "label";
             extra.extraRemainingPercent = clampPct(
               labelTerpakai ? 100 - (a / b) * 100 : (a / b) * 100);
             // Jumlah absolut dari label yang sama: pecahan a/b =
@@ -340,10 +357,15 @@
           bs.total, bs.limit, bs.granted, bs.grantedTotal, bs.granted_total]
           .find((v) => typeof v === "number" && Number.isFinite(v));
         if (typeof tot === "number" && tot > 0 && typeof bal === "number") {
-          if (typeof extra.bonusTotal !== "number") {
-            extra.bonusBalance = bal;
-            extra.bonusTotal = tot;
-          }
+          // v1.1.9 (screenshot HP 2026-12-23): topupBalance/
+          // topupTotal mentah BUKAN token tampilan — kartu
+          // menampilkan 1.165.478.514/1.240.000.000 padahal akun
+          // aslinya sisa 29 jt token (94%). Upstream desktop
+          // (mapMuseSub) pun hanya memakai rasio bal/tot untuk
+          // persen, tidak pernah menampilkan absolutnya, dan
+          // tidak ada bukti skala di kode. Jadi absolut mentah
+          // TIDAK dikirim untuk ditampilkan; persen saja yang
+          // sah. Absolut hanya dari pecahan label tampilan.
           if (!persenSudahAda) {
             extra.extraRemainingPercent = clampPct((bal / tot) * 100);
           }
@@ -406,7 +428,15 @@
     }
     const looksLikeUser = "user_id" in node || "userId" in node || "viewer_id" in node ||
       "viewerId" in node || "subscription" in node || "subscriptionType" in node ||
-      "subscription_type" in node || "is_authenticated" in node || "authenticated" in node;
+      "subscription_type" in node || "is_authenticated" in node || "authenticated" in node ||
+      // v1.1.9: objek profil akun sering cuma berisi nama+avatar+
+      // email tanpa id/subscription; syarat gabungan ini tetap
+      // menolak email lepas dari isi chat/kontak.
+      (("displayName" in node || "display_name" in node || "fullName" in node ||
+        "full_name" in node) &&
+       ("avatar_url" in node || "avatarUrl" in node || "picture" in node ||
+        "profile_picture_url" in node || "photo_url" in node)) ||
+      konteksAkun;
     if (looksLikeUser) {
       if (typeof node.avatar_url === "string" && node.avatar_url.startsWith("http")) {
         apiAvatarUrl = node.avatar_url;
@@ -420,15 +450,11 @@
           apiAvatarUrl = node[ak];
         }
       }
-      if (typeof node.email === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(node.email.trim())) {
-        apiEmail = node.email.trim().toLowerCase();
-      }
+      if (typeof node.email === "string") setApiEmail(node.email);
     }
     for (const ek of ["user_email", "userEmail", "primary_email", "primaryEmail",
                       "account_email", "accountEmail", "login_email", "loginEmail"]) {
-      if (typeof node[ek] === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(node[ek].trim())) {
-        apiEmail = node[ek].trim().toLowerCase();
-      }
+      if (typeof node[ek] === "string") setApiEmail(node[ek]);
     }
     // Daftar repo/skill terpasang: walker khusus (indo.8), lihat
     // extractInstalled — tidak ke-skip SKIP_KEYS.
@@ -441,11 +467,16 @@
       const k = keys[i];
       if (SKIP_KEYS.has(k)) continue;
       const v = node[k];
-      if (v && typeof v === "object") inspectNode(v, depth + 1);
+      if (v && typeof v === "object") {
+        // Anak objek user/profile/account/viewer/me = konteks
+        // akun; email di dalamnya adalah email akun ini.
+        inspectNode(v, depth + 1, konteksAkun ||
+          /^(user|profile|account|viewer|me|current_user|currentUser|auth|session)$/i.test(k));
+      }
     }
   }
 
-  const INSPECT_HINT_RE = /percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|bonus_balance|bonusBalance|extra_balance|extraBalance|remaining_credits|credit_balance|out_of_credits|avatar_url|avatarUrl|profile_picture|photo_url|subscription|installed_skills|installedSkills|installed_plugins|installedPlugins|topupRowValueLabel|topup_row_value_label|"skills"|"plugins"/i;
+  const INSPECT_HINT_RE = /percent_used|percentUsed|quota_status|quotaStatus|usage_row_value_label|usageRowValueLabel|topup_balance|topupBalance|bonus_balance|bonusBalance|extra_balance|extraBalance|remaining_credits|credit_balance|out_of_credits|avatar_url|avatarUrl|profile_picture|photo_url|subscription|installed_skills|installedSkills|installed_plugins|installedPlugins|topupRowValueLabel|topup_row_value_label|"skills"|"plugins"|user_email|userEmail|primary_email|primaryEmail|account_email|accountEmail|login_email|loginEmail|"email"\s*:/i;
 
   function inspectText(txt) {
     if (typeof txt !== "string" || txt.length < 2 || txt.length > 400000) return;
@@ -1357,6 +1388,33 @@
     }
   }
 
+
+  // Probe DOM email akun (v1.1.9): hanya area profil/akun yang
+  // tampil (header/nav/aside/menu/dialog berlabel akun/profil/
+  // pengaturan/email), bukan isi chat. Ketemu = setApiEmail.
+  let emailDomLastAt = 0;
+  function probeEmailDom() {
+    if (apiEmail) return;
+    const now = Date.now();
+    if (now - emailDomLastAt < 15000) return;
+    emailDomLastAt = now;
+    try {
+      const wadah = document.querySelectorAll(
+        'header, nav, aside, [role="menu"], [role="dialog"], ' +
+        '[aria-label*="account" i], [aria-label*="akun" i], ' +
+        '[aria-label*="profile" i], [aria-label*="profil" i]');
+      for (const el of wadah) {
+        if (!isVisible(el)) continue;
+        const teks = ((el.innerText || "") + " " +
+          (el.getAttribute("aria-label") || "") + " " +
+          (el.getAttribute("title") || "")).slice(0, 4000);
+        if (!/account|akun|profile|profil|settings|pengaturan|email|gmail|sign|login/i.test(teks)) continue;
+        const m = teks.match(/[^\s@<>()\[\]]+@[^\s@<>()\[\]]+\.[A-Za-z]{2,}/);
+        if (m) { setApiEmail(m[0]); return; }
+      }
+    } catch (_) {}
+  }
+
   function scanPage() {
     try {
       if (!document.body) return;
@@ -1386,6 +1444,7 @@
       reportStatusSafe(authState, botState);
 
       if (!isLogin) {
+        probeEmailDom();
         scanDomQuota(bodyText);
         maybeAuthCheck(isLogin);
         refreshBackendQuota(false);

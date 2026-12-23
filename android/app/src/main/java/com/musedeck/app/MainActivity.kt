@@ -1518,27 +1518,47 @@ class MainActivity : AppCompatActivity() {
         return if (bagian.size > 1) ribuan + "," + bagian[1] else ribuan
     }
 
+    /** Angka kuota ringkas: 29000000 -> "29 jt", 30900000 -> "30,9 jt". */
+    private fun formatQuotaCompact(v: Double): String {
+        fun ringkas(x: Double, satuan: String): String {
+            val teks = String.format(java.util.Locale.US, "%.1f", x)
+                .removeSuffix(".0").replace(".", ",")
+            return teks + satuan
+        }
+        return when {
+            v >= 1_000_000 -> ringkas(v / 1_000_000, " jt")
+            v >= 1_000 -> ringkas(v / 1_000, " rb")
+            else -> formatQuotaNumber(v)
+        }
+    }
+
     /**
      * Teks kanan bar Bonus: persen sisa + jumlah absolut
-     * sisa/total bila terbaca dari halaman (topupBalance/
-     * topupTotal atau pecahan label). Total tidak terbaca =
-     * label jujur, tidak ada angka karangan. Akun tanpa bonus
-     * (bonusState kosong) dibedakan dari belum kebaca.
+     * sisa/total HANYA bila absolut itu dari pecahan label
+     * tampilan halaman (bonusAbsolut="label"). Angka mentah
+     * topupBalance/topupTotal bukan token tampilan (screenshot
+     * HP 2026-12-23: 1.165.478.514/1.240.000.000 padahal akun
+     * aslinya sisa 29 jt token) dan skalanya tidak terbukti di
+     * kode, jadi tidak pernah ditampilkan; total tidak terbaca
+     * dari label = label jujur. Cache lama tanpa penanda label
+     * ikut tersembunyi. Akun tanpa bonus (bonusState kosong)
+     * dibedakan dari belum kebaca.
      */
     private fun bonusBarText(u: JSONObject?, remaining: Int?): String {
         if (u?.optString("bonusState") == "kosong") {
             return s("tidak ada bonus", "no bonus")
         }
         if (remaining == null) return s("belum kebaca", "not read yet")
-        val total = if (u != null && u.has("bonusTotal"))
+        val dariLabel = u?.optString("bonusAbsolut") == "label"
+        val total = if (dariLabel && u != null && u.has("bonusTotal"))
             u.optDouble("bonusTotal", Double.NaN) else Double.NaN
-        val sisa = if (u != null && u.has("bonusBalance"))
+        val sisa = if (dariLabel && u != null && u.has("bonusBalance"))
             u.optDouble("bonusBalance", Double.NaN) else Double.NaN
         return if (total.isFinite() && total > 0 && sisa.isFinite()) {
             val unit = u?.optString("bonusUnit").orEmpty()
-            "Sisa $remaining% \u00b7 " + formatQuotaNumber(sisa) +
-                "/" + formatQuotaNumber(total) +
-                if (unit.isNotBlank()) " $unit" else ""
+            "Sisa $remaining% \u00b7 " + formatQuotaCompact(sisa) +
+                "/" + formatQuotaCompact(total) +
+                if (unit.isNotBlank()) " $unit" else " token"
         } else {
             s("Sisa $remaining% \u00b7 total belum kebaca",
                 "$remaining% left \u00b7 total not read yet")
@@ -4654,7 +4674,14 @@ class MainActivity : AppCompatActivity() {
                         obj.remove("bonusBalance")
                         obj.remove("bonusTotal")
                         obj.remove("bonusUnit")
+                        obj.remove("bonusAbsolut")
                     }
+                    // Laporan bonus segar tanpa absolut label:
+                    // absolut mentah cache lama (angka miliar
+                    // v1.1.8) jangan dihidupkan lagi oleh merge.
+                    val bonusSegarTanpaLabel =
+                        obj.optString("bonusState") == "ada" &&
+                        obj.optString("bonusAbsolut") != "label"
                     val prev = usageByAccount[accountId]
                     if (prev != null) {
                         val keys = prev.keys()
@@ -4664,7 +4691,11 @@ class MainActivity : AppCompatActivity() {
                             val k = keys.next()
                             if (bonusKosong && k in setOf(
                                     "extraRemainingPercent", "bonusBalance",
-                                    "bonusTotal", "bonusUnit")) continue
+                                    "bonusTotal", "bonusUnit",
+                                    "bonusAbsolut")) continue
+                            if (bonusSegarTanpaLabel && k in setOf(
+                                    "bonusBalance", "bonusTotal",
+                                    "bonusUnit", "bonusAbsolut")) continue
                             if (!obj.has(k)) obj.put(k, prev.get(k))
                         }
                     }
