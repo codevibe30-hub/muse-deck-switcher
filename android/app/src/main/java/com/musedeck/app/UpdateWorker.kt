@@ -33,6 +33,11 @@ class UpdateWorker(context: Context, params: WorkerParameters) :
     override fun doWork(): Result {
         val store = Store(applicationContext)
         if (!store.updateNotifyEnabled) return Result.success()
+        // Semua akun OFF: nol jaringan, termasuk cek pembaruan
+        // berkala. Jadwal dipasang lagi saat akun pertama ON.
+        if (store.loadAccounts().none { !it.sleeping }) {
+            return Result.success()
+        }
         val current = BuildConfig.VERSION_NAME
         val latest = try {
             fetchLatestAndroidRelease(current)

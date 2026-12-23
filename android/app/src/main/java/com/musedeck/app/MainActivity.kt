@@ -205,6 +205,7 @@ class MainActivity : AppCompatActivity() {
     private var appInForeground = true
     private val lastBotStateByAccount = mutableMapOf<String, String>()
     private val lastNotifyAtByAccount = mutableMapOf<String, Long>()
+    private val lastSnippetByAccount = mutableMapOf<String, String>()
     private var notifyPermissionInitialAsk = false
     private val cloneLabel: String
         get() = when {
@@ -325,6 +326,7 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val profile = pendingConnectProfile
             pendingConnectProfile = null
+            if (allAccountsOff()) return@registerForActivityResult
             if (result.resultCode == RESULT_OK && profile != null) {
                 connectVpn(profile)
             } else {
@@ -361,7 +363,7 @@ class MainActivity : AppCompatActivity() {
         ) { granted ->
             if (granted) {
                 store.updateNotifyEnabled = true
-                UpdateWorker.schedule(this)
+                if (anyAccountOn()) UpdateWorker.schedule(this)
                 toast(
                     s(
                         "Notifikasi pembaruan berkala nyala.",
@@ -574,6 +576,8 @@ class MainActivity : AppCompatActivity() {
                     )
                     stopAllLoading()
                     renderState()
+                    scheduleVpnReconnect(s(
+                        "tunnel putus", "tunnel dropped"))
                 }
             }
         }
@@ -608,7 +612,20 @@ class MainActivity : AppCompatActivity() {
         val selected = profiles.firstOrNull { it.id == store.selectedProfileId }
         val activeSleeping =
             accounts.firstOrNull { it.id == activeAccountId }?.sleeping == true
-        if (activeSleeping) {
+        if (allAccountsOff()) {
+            // Semua akun OFF: nol jaringan sejak startup. Tunnel
+            // hanya melayani package ini (akun-akunnya), jadi ikut
+            // dimatikan; keinginan VPN tersimpan dan disambung lagi
+            // saat akun pertama di-ON-kan. Tanpa probe IP, tanpa
+            // WebView akun mana pun dibangun.
+            showAccount(activeAccountId!!, loadHome = false)
+            stopMonitor()
+            io.execute {
+                intentionalStop = true
+                tunnelManager.stop()
+                intentionalStop = false
+            }
+        } else if (activeSleeping) {
             store.vpnDesiredOn = store.vpnDesiredOn && selected != null
             showAccount(activeAccountId!!, loadHome = false)
             if (store.vpnDesiredOn && selected != null) {
@@ -664,7 +681,9 @@ class MainActivity : AppCompatActivity() {
         if (AppLog.hasUnseenCrash() && tourOnDone == null) {
             mainHandler.postDelayed({ previousCrashDialog() }, 800)
         }
-        if (store.updateNotifyEnabled) UpdateWorker.schedule(this)
+        if (store.updateNotifyEnabled && anyAccountOn()) {
+            UpdateWorker.schedule(this)
+        }
         if (tourOnDone == null) maybeAutoUpdateCheck()
     }
 
@@ -693,6 +712,13 @@ class MainActivity : AppCompatActivity() {
         }
         return super.dispatchKeyEvent(event)
     }
+
+    /** Ada minimal satu akun ON: gerbang semua aktivitas jaringan. */
+    private fun anyAccountOn(): Boolean = accounts.any { !it.sleeping }
+
+    /** Semua akun OFF: nol jaringan, nol deteksi internet/IP. */
+    private fun allAccountsOff(): Boolean =
+        accounts.isNotEmpty() && accounts.none { !it.sleeping }
 
     private fun cycleAccount(delta: Int) {
         // Shortcut pindah akun hanya mengitari akun ON.
@@ -1138,7 +1164,6 @@ class MainActivity : AppCompatActivity() {
         }
         themeRow.addView(themeBtn("\u263e Dark", true))
         themeRow.addView(themeBtn("\u2600 Light", false))
-        dashboardContent.addView(themeRow)
         val menuGrid = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -1162,8 +1187,21 @@ class MainActivity : AppCompatActivity() {
         menuGrid.addView(menuCell("\u2699 Pengaturan") {
             settingsSection.visibility = if (settingsSection.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         })
-        menuGrid.addView(menuCell("Repo", last = true) { repoDialog() })
+        menuGrid.addView(menuCell("Repo/Skill", last = true) { repoDialog() })
         dashboardContent.addView(menuGrid)
+        val menuGrid2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(5) }
+        }
+        menuGrid2.addView(menuCell("Broadcast") { broadcastDialog() })
+        menuGrid2.addView(menuCell("Laporan", last = true) {
+            reportChannelDialog()
+        })
+        dashboardContent.addView(menuGrid2)
+        dashboardContent.addView(themeRow)
         dashboardContent.addView(vpnSection)
         dashboardContent.addView(settingsSection)
 
@@ -1417,25 +1455,100 @@ class MainActivity : AppCompatActivity() {
         for (web in targets) pushAutoApproveFlags(web)
     }
 
+    /**
+     * Repo/Skill per akun, terpisah skill vs repo, tidak digabung.
+     * Akun OFF tidak dibaca/dibangunkan. Belum terbaca tampil
+     * jujur + status diagnostik terakhir dari bridge (dulu status
+     * ini dibuang Kotlin, jadi dialog selalu bilang belum kebaca
+     * tanpa alasan — salah satu akar fitur ini terasa tidak ada).
+     */
     private fun repoDialog() {
+        fun daftar(arr: org.json.JSONArray?): String =
+            if (arr != null && arr.length() > 0)
+                (0 until arr.length()).joinToString(", ") {
+                    arr.optString(it)
+                }
+            else s("belum kebaca", "not read yet")
         val sb = StringBuilder()
         for (a in accounts) {
+            sb.append(if (a.sleeping) "\ud83d\udd34 " else "\ud83d\udfe2 ")
+                .append(a.name).append("\n")
+            if (a.sleeping) {
+                sb.appendLine(s(
+                    "  OFF — tidak dibaca, tidak dibangunkan.",
+                    "  OFF — not read, not woken."))
+                sb.appendLine()
+                continue
+            }
             val u = usageByAccount[a.id]
-            val names = u?.optJSONArray("installedNames")
-            sb.append(a.name).append(": ")
-            if (names != null && names.length() > 0) {
-                sb.append((0 until names.length()).joinToString(", ") { names.optString(it) })
-            } else sb.append("belum kebaca \u2014 buka akunnya dulu")
-            sb.append("\n\n")
+            val skills = u?.optJSONArray("installedSkills")
+            val repos = u?.optJSONArray("installedRepos")
+            val lama = u?.optJSONArray("installedNames")
+            sb.appendLine("  Skill: " + daftar(skills))
+            sb.appendLine("  Repo: " + daftar(repos))
+            if ((skills == null || skills.length() == 0) &&
+                (repos == null || repos.length() == 0) &&
+                lama != null && lama.length() > 0) {
+                sb.appendLine(s(
+                    "  Data lama gabungan: ", "  Old combined data: ") +
+                    daftar(lama))
+            }
+            val status = u?.optString("installedStatus").orEmpty()
+            if (status.isNotBlank()) {
+                sb.appendLine("  Status baca: $status")
+            }
+            sb.appendLine()
         }
         AlertDialog.Builder(this)
-            .setTitle("Repo / skill per agent")
-            .setMessage(if (accounts.isEmpty()) "Belum ada akun." else sb.toString().trim())
-            .setPositiveButton("Tutup", null).show()
+            .setTitle(s("Repo/Skill per akun", "Repo/Skill per account"))
+            .setMessage(if (accounts.isEmpty()) "Belum ada akun."
+                else sb.toString().trim())
+            .setPositiveButton(s("Tutup", "Close"), null).show()
+    }
+
+    /** Format angka kuota gaya Indonesia: 4700 -> "4.700". */
+    private fun formatQuotaNumber(v: Double): String {
+        val bulat = v == Math.floor(v)
+        val mentah = if (bulat) v.toLong().toString()
+            else String.format(java.util.Locale.US, "%.2f", v)
+                .trimEnd('0').trimEnd('.')
+        val bagian = mentah.split(".")
+        val ribuan = bagian[0].reversed().chunked(3)
+            .joinToString(".").reversed()
+        return if (bagian.size > 1) ribuan + "," + bagian[1] else ribuan
+    }
+
+    /**
+     * Teks kanan bar Bonus: persen sisa + jumlah absolut
+     * sisa/total bila terbaca dari halaman (topupBalance/
+     * topupTotal atau pecahan label). Total tidak terbaca =
+     * label jujur, tidak ada angka karangan. Akun tanpa bonus
+     * (bonusState kosong) dibedakan dari belum kebaca.
+     */
+    private fun bonusBarText(u: JSONObject?, remaining: Int?): String {
+        if (u?.optString("bonusState") == "kosong") {
+            return s("tidak ada bonus", "no bonus")
+        }
+        if (remaining == null) return s("belum kebaca", "not read yet")
+        val total = if (u != null && u.has("bonusTotal"))
+            u.optDouble("bonusTotal", Double.NaN) else Double.NaN
+        val sisa = if (u != null && u.has("bonusBalance"))
+            u.optDouble("bonusBalance", Double.NaN) else Double.NaN
+        return if (total.isFinite() && total > 0 && sisa.isFinite()) {
+            val unit = u?.optString("bonusUnit").orEmpty()
+            "Sisa $remaining% \u00b7 " + formatQuotaNumber(sisa) +
+                "/" + formatQuotaNumber(total) +
+                if (unit.isNotBlank()) " $unit" else ""
+        } else {
+            s("Sisa $remaining% \u00b7 total belum kebaca",
+                "$remaining% left \u00b7 total not read yet")
+        }
     }
 
     /** Bar usage: teks sisa %, isi = terpakai (100-sisa), merah hanya sisa<=15. */
-    private fun usageBar(title: String, remaining: Int?): View {
+    private fun usageBar(
+        title: String, remaining: Int?, rightText: String? = null
+    ): View {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -1447,7 +1560,8 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         head.addView(label(
-            if (remaining == null) "belum kebaca" else "Sisa $remaining%",
+            rightText ?: if (remaining == null) "belum kebaca"
+                else "Sisa $remaining%",
             11f, bold = true,
             color = if (remaining != null && remaining <= 15) danger else inkSecondary))
         col.addView(head)
@@ -1790,6 +1904,7 @@ class MainActivity : AppCompatActivity() {
             background = glassAccentBg(18)
         }
         refreshProfilesInBackground()
+        maybeDailyReports()
     }
 
     private fun closeDashboard() {
@@ -2495,6 +2610,45 @@ class MainActivity : AppCompatActivity() {
         val head = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
         }
+        // Indikator lampu: hijau = akun ON/hidup, merah = OFF/mati.
+        // Sinkron switch ON/OFF + state persisten (sleeping), tampil
+        // di semua kategori termasuk Off.
+        head.addView(View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (account.sleeping) danger else success)
+                setStroke(dp(2), Color.argb(90, 255, 255, 255))
+            }
+            contentDescription = s(
+                "Indikator ${account.name}: " +
+                    if (account.sleeping) "merah, OFF" else "hijau, ON",
+                "Indicator for ${account.name}: " +
+                    if (account.sleeping) "red, OFF" else "green, ON")
+            layoutParams = LinearLayout.LayoutParams(dp(12), dp(12))
+                .apply { marginEnd = dp(8) }
+        })
+        // Badge angka belum-dicek: kejadian approval/agent
+        // selesai yang terdeteksi watcher akun ON ini, reset saat
+        // akun dibuka. Akun OFF tidak bertambah (watcher mati).
+        val unread = store.unreadCount(account.id)
+        if (unread > 0) {
+            head.addView(label(
+                if (unread > 99) "99+" else unread.toString(),
+                11f, bold = true, color = Color.WHITE).apply {
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(danger)
+                }
+                contentDescription = s(
+                    "$unread belum dicek di ${account.name}",
+                    "$unread unchecked in ${account.name}")
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(20))
+                    .apply { marginEnd = dp(8); minimumWidth = dp(20) }
+                setPadding(dp(5), 0, dp(5), 0)
+            })
+        }
         val avatarData = avatarByAccount[account.id]
         val bmp = try {
             if (!avatarData.isNullOrBlank() && avatarData.contains(",")) {
@@ -2554,6 +2708,15 @@ class MainActivity : AppCompatActivity() {
             11f, bold = true,
             color = if (account.category.isBlank()) inkSecondary else accent
         ).apply {
+            isSingleLine = true; maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        main.addView(label(
+            account.detectedEmail.ifBlank { account.email }
+                .ifBlank {
+                    s("Gmail: belum kebaca", "Gmail: not read yet")
+                },
+            11f, color = inkSecondary).apply {
             isSingleLine = true; maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
@@ -2627,8 +2790,376 @@ class MainActivity : AppCompatActivity() {
         head.addView(onOffSwitch)
         cardView.addView(head)
         cardView.addView(usageBar("Weekly", weekly))
-        cardView.addView(usageBar("Bonus", bonus))
+        cardView.addView(usageBar("Bonus", bonus, bonusBarText(u, bonus)))
         return cardView
+    }
+
+
+    // ---------------- Broadcast + Laporan agent ----------------
+
+    private data class SendJob(
+        val account: Account, val message: String,
+        val token: String, val isReport: Boolean,
+        val manualReport: Boolean = false
+    )
+
+    private val sendQueue = ArrayDeque<SendJob>()
+    private var sendCurrent: SendJob? = null
+    private var sendHiddenWebView: WebView? = null
+    private var sendResults = mutableListOf<String>()
+    private var sendOnDone: ((List<String>) -> Unit)? = null
+    private var sendTimeout: Runnable? = null
+
+    /**
+     * Antrean kirim berurutan ke chat agent akun ON terpilih,
+     * jeda 3 detik antar akun (anti-spam), token anti-dobel per
+     * akun. Akun OFF tidak pernah masuk antrean. Hasil per akun
+     * jujur dari verifikasi composer di bridge.
+     */
+    private fun startSendQueue(
+        jobs: List<SendJob>, onDone: (List<String>) -> Unit
+    ) {
+        if (sendCurrent != null || sendQueue.isNotEmpty()) {
+            toast(s(
+                "Pengiriman lagi jalan, tunggu selesai dulu.",
+                "A send is already running, wait for it to finish."))
+            return
+        }
+        if (vpnState.blocked) {
+            toast(s(
+                "VPN lagi memblokir trafik, pengiriman ditunda.",
+                "VPN is blocking traffic, sending postponed."))
+            return
+        }
+        sendQueue.addAll(jobs.filter { !it.account.sleeping })
+        sendResults = mutableListOf()
+        sendOnDone = onDone
+        nextSendJob()
+    }
+
+    private fun nextSendJob() {
+        val job = sendQueue.removeFirstOrNull()
+        if (job == null) {
+            val done = sendOnDone
+            sendOnDone = null
+            done?.invoke(sendResults.toList())
+            return
+        }
+        if (job.account.sleeping) {
+            sendResults.add(s(
+                "${job.account.name}: OFF, dilewati",
+                "${job.account.name}: OFF, skipped"))
+            nextSendJob()
+            return
+        }
+        sendCurrent = job
+        val existing = webViews[job.account.id]
+        if (existing != null) {
+            injectSend(existing, job)
+        } else {
+            // Akun ON belum dibuka: WebView tersembunyi sekali
+            // pakai, dihancurkan sesudah selesai.
+            val web = createWebView(job.account.id)
+            web.visibility = View.INVISIBLE
+            sendHiddenWebView = web
+            if (::webContainer.isInitialized) {
+                webContainer.addView(web, 0,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT))
+                blockedOverlay.bringToFront()
+            }
+            web.loadUrl(HOME_URL)
+            var waited = 0
+            val poll = object : Runnable {
+                override fun run() {
+                    if (sendCurrent !== job) return
+                    waited++
+                    val url = web.url.orEmpty()
+                    if (url.contains("muse.ai") && waited >= 4) {
+                        injectSend(web, job)
+                    } else if (waited >= 40) {
+                        finishSendJob(false,
+                            s("halaman akun tidak termuat",
+                                "account page did not load"))
+                    } else {
+                        mainHandler.postDelayed(this, 1_000L)
+                    }
+                }
+            }
+            mainHandler.postDelayed(poll, 1_000L)
+        }
+        val timeoutMs = if (job.isReport) 180_000L else 45_000L
+        val timeout = Runnable {
+            if (sendCurrent === job) {
+                finishSendJob(false,
+                    s("timeout, tidak ada bukti terkirim",
+                        "timeout, no proof of sending"))
+            }
+        }
+        sendTimeout = timeout
+        mainHandler.postDelayed(timeout, timeoutMs)
+    }
+
+    private fun injectSend(web: WebView, job: SendJob) {
+        val fn = if (job.isReport) "__museReportRequest"
+            else "__museBroadcastSend"
+        val js = "window.$fn && window.$fn(" +
+            JSONObject.quote(job.message) + ", " +
+            JSONObject.quote(job.token) + ")"
+        web.evaluateJavascript(js) { raw ->
+            if (raw == "null" && sendCurrent === job) {
+                // Bridge belum ter-inject: coba lagi sebentar.
+                mainHandler.postDelayed({
+                    if (sendCurrent === job) {
+                        web.evaluateJavascript(js, null)
+                    }
+                }, 2_000L)
+            }
+        }
+    }
+
+    private fun finishSendJob(ok: Boolean, reason: String) {
+        val job = sendCurrent ?: return
+        sendCurrent = null
+        sendTimeout?.let { mainHandler.removeCallbacks(it) }
+        sendTimeout = null
+        sendHiddenWebView?.let { web ->
+            (web.parent as? ViewGroup)?.removeView(web)
+            web.stopLoading()
+            web.destroy()
+        }
+        sendHiddenWebView = null
+        sendResults.add(
+            "${job.account.name}: " +
+                if (ok) s("terkirim", "sent") + " ($reason)"
+                else s("gagal", "failed") + " ($reason)")
+        // Jeda wajar antar akun.
+        mainHandler.postDelayed({ nextSendJob() }, 3_000L)
+    }
+
+    private fun onBroadcastResult(token: String, ok: Boolean,
+                                  reason: String) {
+        val job = sendCurrent ?: return
+        if (job.token != token) return
+        if (job.isReport && ok) {
+            // Permintaan terkirim; tunggu balasan agent.
+            ReportChannel.markReportDay(this, job.account.id)
+            return
+        }
+        if (job.isReport && !ok) {
+            ReportChannel.appendEntry(this, job.account.name,
+                fromAgent = false,
+                s("Permintaan laporan gagal terkirim: $reason",
+                    "Report request failed to send: $reason"))
+        }
+        finishSendJob(ok, reason)
+    }
+
+    private fun onReportReply(token: String, ok: Boolean,
+                              text: String, reason: String) {
+        val job = sendCurrent ?: return
+        if (job.token != token || !job.isReport) return
+        if (ok && text.isNotBlank()) {
+            ReportChannel.appendEntry(this, job.account.name,
+                fromAgent = true, text)
+            finishSendJob(true,
+                s("laporan agent masuk channel Laporan",
+                    "agent report posted to the Report channel"))
+        } else {
+            ReportChannel.appendEntry(this, job.account.name,
+                fromAgent = false,
+                s("Balasan agent tidak tertangkap: $reason",
+                    "Agent reply not captured: $reason"))
+            finishSendJob(false, reason)
+        }
+    }
+
+    /** Dialog Broadcast: pesan + pilih akun ON tujuan. */
+    private fun broadcastDialog() {
+        val onAccounts = accounts.filter { !it.sleeping }
+        if (onAccounts.isEmpty()) {
+            toast(s(
+                "Semua akun OFF, broadcast tidak jalan.",
+                "All accounts are OFF, broadcast will not run."))
+            return
+        }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        layout.addView(label(s(
+            "Pesan dikirim ke chat agent tiap akun tujuan. " +
+                "Akun OFF tidak dikirimi dan tidak dibangunkan.",
+            "The message goes to each target account's agent " +
+                "chat. OFF accounts are not sent to or woken."),
+            12f, color = inkSecondary))
+        val input = EditText(this).apply {
+            hint = s("Tulis pesan broadcast…", "Write the broadcast…")
+            minLines = 3
+        }
+        layout.addView(input)
+        val checks = mutableListOf<Pair<Account, android.widget.CheckBox>>()
+        for (a in accounts) {
+            val cb = android.widget.CheckBox(this).apply {
+                text = (if (a.sleeping) "🔴 " else "🟢 ") + a.name +
+                    if (a.sleeping) " (OFF)" else ""
+                isChecked = !a.sleeping
+                isEnabled = !a.sleeping
+            }
+            checks.add(a to cb)
+            layout.addView(cb)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Broadcast")
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setNegativeButton(s("Batal", "Cancel"), null)
+            .setPositiveButton(s("Kirim", "Send")) { _, _ ->
+                val pesan = input.text.toString().trim()
+                val tujuan = checks.filter {
+                    it.second.isChecked && !it.first.sleeping
+                }.map { it.first }
+                if (pesan.isBlank() || tujuan.isEmpty()) {
+                    toast(s(
+                        "Pesan kosong atau tidak ada akun tujuan.",
+                        "Empty message or no target account."))
+                    return@setPositiveButton
+                }
+                val runId = System.currentTimeMillis()
+                val jobs = tujuan.map {
+                    SendJob(it, pesan, "bc-$runId-${it.id}", false)
+                }
+                toast(s(
+                    "Broadcast ke ${jobs.size} akun ON…",
+                    "Broadcasting to ${jobs.size} ON accounts…"))
+                startSendQueue(jobs) { hasil ->
+                    AlertDialog.Builder(this)
+                        .setTitle(s("Hasil broadcast",
+                            "Broadcast result"))
+                        .setMessage(hasil.joinToString("\n"))
+                        .setPositiveButton(s("Tutup", "Close"), null)
+                        .show()
+                }
+            }
+            .show()
+    }
+
+    private val reportPrompt: String
+        get() = s(
+            "Laporan harian: tolong beri laporan singkat hari ini " +
+                "untuk channel Laporan saya — apa yang sudah kamu " +
+                "kerjakan, status terakhir, dan hal yang perlu saya " +
+                "cek. Jawab langsung di chat ini.",
+            "Daily report: please give a short report for today " +
+                "for my Report channel — what you have done, the " +
+                "latest status, and anything I should check. " +
+                "Reply right in this chat.")
+
+    /** Minta laporan ke akun terpilih ON sekarang (manual). */
+    private fun requestReports(targets: List<Account>,
+                               manual: Boolean) {
+        val on = targets.filter { !it.sleeping }
+        if (on.isEmpty()) {
+            toast(s(
+                "Tidak ada akun ON terpilih untuk laporan.",
+                "No selected ON account for reports."))
+            return
+        }
+        val runId = System.currentTimeMillis()
+        val jobs = on.map {
+            SendJob(it, reportPrompt, "rep-$runId-${it.id}",
+                isReport = true, manualReport = manual)
+        }
+        toast(s(
+            "Meminta laporan ke ${jobs.size} akun ON…",
+            "Requesting reports from ${jobs.size} ON accounts…"))
+        startSendQueue(jobs) { hasil ->
+            toast(hasil.joinToString("\n"))
+        }
+    }
+
+    /**
+     * Laporan harian otomatis: sekali per akun per hari sesudah
+     * 07:00, hanya saat aplikasi hidup dan akun ON. Tanpa
+     * broadcast manual dari pengguna.
+     */
+    private fun maybeDailyReports() {
+        if (!ReportChannel.isReportHour()) return
+        val due = ReportChannel.dueAccounts(this, accounts)
+        if (due.isEmpty()) return
+        requestReports(due, manual = false)
+    }
+
+    /** Channel Laporan: pilih akun, otomatis harian, riwayat. */
+    private fun reportChannelDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        layout.addView(label(s(
+            "Agent Muse akun terpilih yang memberi laporan di " +
+                "sini, tanpa disuruh tiap kali. Otomatis sekali " +
+                "per akun per hari sesudah 07:00 saat aplikasi " +
+                "hidup; akun OFF tidak dibangunkan.",
+            "The selected accounts' Muse agents post their " +
+                "reports here without being asked each time. " +
+                "Automatic once per account per day after 07:00 " +
+                "while the app is alive; OFF accounts are not woken."),
+            12f, color = inkSecondary))
+        val selected = ReportChannel.selectedIds(this)
+            .toMutableSet()
+        for (a in accounts) {
+            val cb = android.widget.CheckBox(this).apply {
+                text = (if (a.sleeping) "🔴 " else "🟢 ") + a.name +
+                    if (a.sleeping) " (OFF)" else ""
+                isChecked = a.id in selected
+                setOnCheckedChangeListener { _, checked ->
+                    if (checked) selected.add(a.id)
+                    else selected.remove(a.id)
+                    ReportChannel.setSelectedIds(
+                        this@MainActivity, selected)
+                }
+            }
+            layout.addView(cb)
+        }
+        val autoSwitch = SwitchCompat(this).apply {
+            text = s("Laporan harian otomatis",
+                "Automatic daily reports")
+            isChecked = ReportChannel.dailyEnabled(this@MainActivity)
+            setOnCheckedChangeListener { _, checked ->
+                ReportChannel.setDailyEnabled(
+                    this@MainActivity, checked)
+                if (checked) maybeDailyReports()
+            }
+        }
+        layout.addView(autoSwitch)
+        layout.addView(smallButton(s(
+            "Minta laporan sekarang", "Request reports now")) {
+            val targets = accounts.filter { it.id in selected }
+            requestReports(targets, manual = true)
+        })
+        layout.addView(label(s("Riwayat laporan", "Report history"),
+            14f, bold = true).apply {
+            setPadding(0, dp(14), 0, dp(6))
+        })
+        val riwayat = ReportChannel.history(this)
+        if (riwayat.isEmpty()) {
+            layout.addView(label(s(
+                "Belum ada laporan masuk.",
+                "No reports yet."), 12f, color = inkSecondary))
+        } else {
+            for (e in riwayat.take(20)) {
+                layout.addView(label(
+                    ReportChannel.formatEntry(e), 12f).apply {
+                    setPadding(0, dp(6), 0, dp(6))
+                })
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle(s("Channel Laporan", "Report channel"))
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setPositiveButton(s("Tutup", "Close"), null)
+            .show()
     }
 
     private fun switchAccount(id: String) {
@@ -2646,7 +3177,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
         closeDashboard()
-        if (id == activeAccountId) return
+        store.setUnreadCount(id, 0)
+        if (id == activeAccountId) { renderAccounts(); return }
         activeAccountId = id
         store.saveAccounts(accounts)
         touchAccount(id, null)
@@ -2709,9 +3241,11 @@ class MainActivity : AppCompatActivity() {
     private fun setAccountOnOff(account: Account, on: Boolean) {
         if (on) {
             if (!account.sleeping) return
+            val wasAllOff = allAccountsOff()
             account.sleeping = false
             store.saveAccounts(accounts)
             AppLog.log("account_on")
+            if (wasAllOff) resumeAfterAllOff()
             renderAccounts()
             toast(s(
                 "${account.name} ON, balik ke kategori " +
@@ -2744,6 +3278,9 @@ class MainActivity : AppCompatActivity() {
             web.stopLoading()
             web.destroy()
         }
+        // Popup (login/tautan) milik akun aktif ikut ditutup:
+        // tidak ada WebView akun OFF yang tertinggal hidup.
+        if (account.id == activeAccountId) closePopup()
         isolationHandlers.keys.removeAll { it !in webViews.values }
         downloadNameHandlers.keys.removeAll { it !in webViews.values }
         AppLog.log("account_slept")
@@ -2756,6 +3293,7 @@ class MainActivity : AppCompatActivity() {
                     "account shows in the Off category."
             )
         )
+        if (allAccountsOff()) shutdownAllOff()
         if (account.id == activeAccountId) {
             // Akun aktif dimatikan: pindah aman ke dashboard,
             // tanpa crash dan tanpa logout. activeAccountId
@@ -2767,12 +3305,61 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Akun terakhir dimatikan: SEMUA aktivitas berhenti, termasuk
+     * deteksi internet/IP. Monitor VPN berhenti, tunnel WireGuard
+     * dimatikan (tunnel hanya mencakup package ini dan hanya
+     * melayani akun-akunnya; tidak ada akun ON yang memakainya),
+     * watcher latar + cek pembaruan berkala dibatalkan, antrean
+     * refresh/sync dikosongkan. Keinginan VPN (vpnDesiredOn) tetap
+     * tersimpan: disambung lagi saat akun pertama di-ON-kan.
+     * Sesi/cookie/cache profil tidak disentuh.
+     */
+    private fun shutdownAllOff() {
+        stopMonitor()
+        cancelVpnReconnect(resetAttempt = true)
+        WatchService.stop(this)
+        UpdateWorker.cancel(this)
+        bgRefreshQueue.clear()
+        syncQueue.clear()
+        dispatch(VpnEvent.GoDirect(null))
+        renderState()
+        io.execute {
+            intentionalStop = true
+            tunnelManager.stop()
+            intentionalStop = false
+        }
+        AppLog.log("all_accounts_off_network_stopped")
+    }
+
+    /**
+     * Akun pertama di-ON-kan sesudah semua OFF: hidupkan lagi yang
+     * tadi dimatikan shutdownAllOff. VPN disambung ulang bila
+     * memang diinginkan sebelum semua OFF (fail-closed: status
+     * CONNECTING memblokir muatan sampai terverifikasi); bila VPN
+     * tidak diinginkan, IP asli dideteksi lagi untuk tampilan.
+     */
+    private fun resumeAfterAllOff() {
+        if (store.updateNotifyEnabled) UpdateWorker.schedule(this)
+        val selected = profiles.firstOrNull { it.id == store.selectedProfileId }
+        if (store.vpnDesiredOn && selected != null &&
+            vpnState.status == VpnStatus.DIRECT
+        ) {
+            requestConnect(selected)
+        } else if (!store.vpnDesiredOn) {
+            refreshDirectIp()
+        }
+        maybeAutoUpdateCheck()
+    }
+
     /** Bangunkan akun tidur: WebView dibuat lagi, sesi profil dipakai. */
     private fun wakeAccount(account: Account) {
         if (!account.sleeping) return
+        val wasAllOff = allAccountsOff()
         account.sleeping = false
         store.saveAccounts(accounts)
         AppLog.log("account_woken")
+        if (wasAllOff) resumeAfterAllOff()
         activeAccountId = account.id
         store.activeAccountId = account.id
         touchAccount(account.id, null)
@@ -3481,6 +4068,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun leakTestDialog() {
+        if (allAccountsOff()) {
+            // Semua akun OFF: deteksi internet/IP ikut mati, tes
+            // ini tidak menyentuh jaringan sama sekali.
+            AlertDialog.Builder(this)
+                .setTitle(s("Tes kebocoran", "Leak test"))
+                .setMessage(s(
+                    "Semua akun OFF: deteksi internet/IP mati, " +
+                        "tidak ada probe yang dijalankan.",
+                    "All accounts are OFF: internet/IP detection " +
+                        "is off, no probe was run."))
+                .setPositiveButton(s("Tutup", "Close"), null)
+                .show()
+            return
+        }
         val eff = currentEffectiveIsolation()
         val state = vpnState
         val dialog = AlertDialog.Builder(this)
@@ -4046,11 +4647,24 @@ class MainActivity : AppCompatActivity() {
                 mainHandler.post {
                     // Merge, bukan timpa: laporan parsial (mis. tanpa
                     // bonus) tidak menghapus nilai lama yang kebaca.
+                    // Akun terbukti tidak punya bonus: buang nilai
+                    // bonus lama supaya tidak tampil basi.
+                    if (obj.optString("bonusState") == "kosong") {
+                        obj.remove("extraRemainingPercent")
+                        obj.remove("bonusBalance")
+                        obj.remove("bonusTotal")
+                        obj.remove("bonusUnit")
+                    }
                     val prev = usageByAccount[accountId]
                     if (prev != null) {
                         val keys = prev.keys()
+                        val bonusKosong =
+                            obj.optString("bonusState") == "kosong"
                         while (keys.hasNext()) {
                             val k = keys.next()
+                            if (bonusKosong && k in setOf(
+                                    "extraRemainingPercent", "bonusBalance",
+                                    "bonusTotal", "bonusUnit")) continue
                             if (!obj.has(k)) obj.put(k, prev.get(k))
                         }
                     }
@@ -4077,14 +4691,38 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) { }
         }
         @JavascriptInterface fun reportIdentity(avatar: String, email: String) {
-            if (avatar.isNotBlank()) mainHandler.post {
-                avatarByAccount[accountId] = avatar
-                persistProfileCache(accountId)
+            // Email hanya diterima dari field profil/akun di data
+            // halaman (bridge), divalidasi formatnya, disimpan
+            // persisten per akun. Akun OFF tidak punya WebView,
+            // jadi tidak pernah terbaca/dibangunkan dari sini.
+            val bersih = normalizeEmail(email)
+            if (avatar.isNotBlank() || bersih != null) mainHandler.post {
+                if (avatar.isNotBlank()) {
+                    avatarByAccount[accountId] = avatar
+                    persistProfileCache(accountId)
+                }
+                if (bersih != null) {
+                    accounts.firstOrNull { it.id == accountId }
+                        ?.let { akun ->
+                            if (akun.detectedEmail != bersih) {
+                                akun.detectedEmail = bersih
+                                store.saveAccounts(accounts)
+                            }
+                        }
+                }
                 renderAccounts()
             }
         }
         @JavascriptInterface fun reportStatus(a: String, b: String) {
             mainHandler.post { onBotState(accountId, b) }
+        }
+        @JavascriptInterface fun reportStatusSnippet(
+            botState: String, snippet: String
+        ) {
+            mainHandler.post {
+                lastSnippetByAccount[accountId] = snippet
+                onBotState(accountId, botState)
+            }
         }
         @JavascriptInterface fun reportUsageStatus(a: String, b: String) {}
         @JavascriptInterface fun reportIdentityStatus(a: String, b: String) {}
@@ -4101,23 +4739,44 @@ class MainActivity : AppCompatActivity() {
         }
         @JavascriptInterface fun reportInstalled(json: String) {
             try {
-                val arr = JSONObject(json).optJSONArray("names") ?: return
+                val o = JSONObject(json)
+                val arr = o.optJSONArray("names") ?: return
                 mainHandler.post {
                     val obj = usageByAccount[accountId] ?: JSONObject()
                     obj.put("installedNames", arr)
+                    o.optJSONArray("skills")?.let {
+                        obj.put("installedSkills", it)
+                    }
+                    o.optJSONArray("repos")?.let {
+                        obj.put("installedRepos", it)
+                    }
                     usageByAccount[accountId] = obj
                     persistProfileCache(accountId)
                 }
             } catch (e: Exception) { }
         }
-        @JavascriptInterface fun reportInstalledStatus(a: String, b: String) {}
+        @JavascriptInterface fun reportInstalledStatus(a: String, b: String) {
+            // Status diagnostik baca repo/skill disimpan per akun
+            // supaya dialog Repo/Skill jujur soal alasan belum
+            // kebaca (dulu dibuang di sini).
+            mainHandler.post {
+                val obj = usageByAccount[accountId] ?: JSONObject()
+                obj.put("installedStatus", "$a: $b".take(300))
+                usageByAccount[accountId] = obj
+                persistProfileCache(accountId)
+            }
+        }
         @JavascriptInterface fun postMessage(json: String) {
             try {
                 val o = JSONObject(json)
                 when (o.optString("type")) {
                     "autoApproved" -> reportAutoApproved(o.optString("label"))
-                    "status" -> reportStatus(
-                        o.optString("authState"), o.optString("botState"))
+                    "status" -> {
+                        lastSnippetByAccount[accountId] =
+                            o.optString("lastMessage")
+                        reportStatus(o.optString("authState"),
+                            o.optString("botState"))
+                    }
                     "quota" -> reportQuota(o.optString("quotaJson"))
                     "identity" -> reportIdentity(o.optString("avatar"), o.optString("email"))
                     "installed" -> {
@@ -4125,9 +4784,26 @@ class MainActivity : AppCompatActivity() {
                         mainHandler.post {
                             val obj = usageByAccount[accountId] ?: JSONObject()
                             obj.put("installedNames", arr)
+                            o.optJSONArray("skills")?.let {
+                                obj.put("installedSkills", it)
+                            }
+                            o.optJSONArray("repos")?.let {
+                                obj.put("installedRepos", it)
+                            }
                             usageByAccount[accountId] = obj
                             persistProfileCache(accountId)
                         }
+                    }
+                    "installedStatus" -> reportInstalledStatus(
+                        o.optString("state"), o.optString("reason"))
+                    "broadcastResult" -> mainHandler.post {
+                        onBroadcastResult(o.optString("token"),
+                            o.optBoolean("ok"), o.optString("reason"))
+                    }
+                    "reportReply" -> mainHandler.post {
+                        onReportReply(o.optString("token"),
+                            o.optBoolean("ok"), o.optString("text"),
+                            o.optString("reason"))
                     }
                 }
             } catch (e: Exception) { }
@@ -4148,17 +4824,34 @@ class MainActivity : AppCompatActivity() {
         }
         val prev = lastBotStateByAccount[accountId]
         lastBotStateByAccount[accountId] = botState
-        if (appInForeground || prev == null || prev == botState) return
+        if (prev == null || prev == botState) return
         val approval = botState == "needs_auth"
         val done = prev == "working" && botState == "idle"
         if (!approval && !done) return
+        // Badge belum-dicek: satu hitungan per transisi kejadian
+        // (anti-dobel). Akun OFF sudah return di atas. Tidak
+        // dihitung bila akun itu sedang dibuka di depan mata.
+        val sedangDilihat = appInForeground && !dashboardOpen &&
+            accountId == activeAccountId
+        if (!sedangDilihat) {
+            store.setUnreadCount(accountId,
+                store.unreadCount(accountId) + 1)
+            renderAccounts()
+        }
+        if (appInForeground) return
+        // Coalesce: maks 1 notif per akun per jenis per 10 menit,
+        // ID notifikasi stabil per akun (menggantikan, bukan
+        // menumpuk). Dedupe kejadian persisten lewat badge +
+        // transisi state; baseline cold-start diam karena prev
+        // null tidak pernah memicu notif.
         val key = accountId + if (approval) ":approval" else ":done"
         val now = System.currentTimeMillis()
-        if (now - (lastNotifyAtByAccount[key] ?: 0L) < 60_000L) return
+        if (now - (lastNotifyAtByAccount[key] ?: 0L) < 600_000L) return
         lastNotifyAtByAccount[key] = now
         val account = accounts.firstOrNull { it.id == accountId } ?: return
         EventNotifications.notifyAccountEvent(
-            this, store, accountId, account.name, approval
+            this, store, accountId, account.name, approval,
+            snippet = lastSnippetByAccount[accountId].orEmpty()
         )
     }
 
@@ -5868,6 +6561,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onToggleOn() {
+        if (allAccountsOff()) {
+            // Semua akun OFF: VPN + deteksi IP tidak dinyalakan.
+            vpnSwitch.isChecked = false
+            toast(s(
+                "Semua akun OFF. Nyalakan satu akun dulu, baru VPN.",
+                "All accounts are OFF. Turn one account on first, " +
+                    "then the VPN."))
+            return
+        }
         val selected = profiles.firstOrNull { it.id == store.selectedProfileId }
             ?: profiles.firstOrNull()
         if (selected == null) {
@@ -5882,10 +6584,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
         store.selectedProfileId = selected.id
+        cancelVpnReconnect(resetAttempt = true)
         requestConnect(selected)
     }
 
     private fun onToggleOff() {
+        cancelVpnReconnect(resetAttempt = true)
         vpnWasFailed = false
         store.vpnDesiredOn = false
         val generation = vpnState.generation + 1
@@ -5896,18 +6600,29 @@ class MainActivity : AppCompatActivity() {
             intentionalStop = true
             tunnelManager.stop()
             intentionalStop = false
-            val ip = IpProbe.fetchPublicIp()
+            // Semua akun OFF: tanpa probe IP, tanpa reload.
+            val ip = if (anyAccountOn()) IpProbe.fetchPublicIp() else null
             if (ip != null) lastDirectIp = ip
             runOnUiThread {
                 if (!isCurrent(vpnState, generation)) return@runOnUiThread
                 dispatch(VpnEvent.IpRefresh(ip))
                 renderState()
-                activeWebView()?.reload()
+                if (anyAccountOn()) activeWebView()?.reload()
             }
         }
     }
 
     private fun requestConnect(profile: VpnProfile) {
+        // Gerbang pusat: semua akun OFF = VPN tidak disambung dari
+        // jalur mana pun (toggle, Coba lagi, ganti profil, startup).
+        if (allAccountsOff()) {
+            toast(s(
+                "Semua akun OFF. Nyalakan satu akun dulu, baru VPN.",
+                "All accounts are OFF. Turn one account on first, " +
+                    "then the VPN."))
+            renderState()
+            return
+        }
         val consent = tunnelManager.prepareIntent()
         if (consent != null) {
             // Blokir dulu selama menunggu izin: jangan muat Muse direct.
@@ -5931,7 +6646,7 @@ class MainActivity : AppCompatActivity() {
         io.execute {
             try {
                 // IP asli dicatat selagi tunnel mati (untuk bukti berganti).
-                if (!tunnelManager.isUp()) {
+                if (!tunnelManager.isUp() && anyAccountOn()) {
                     IpProbe.fetchPublicIp()?.let { lastDirectIp = it }
                 }
                 if (!isCurrent(vpnState, generation)) return@execute
@@ -5952,6 +6667,7 @@ class MainActivity : AppCompatActivity() {
                 var lastSeenIp: String? = null
                 while (System.currentTimeMillis() < deadline) {
                     if (!isCurrent(vpnState, generation)) return@execute
+                    if (!anyAccountOn()) return@execute
                     val ip = IpProbe.fetchPublicIp(timeoutMs = 5_000)
                     if (ip != null) {
                         lastSeenIp = ip
@@ -5971,6 +6687,8 @@ class MainActivity : AppCompatActivity() {
                                 this@MainActivity, store
                             )
                         }
+                        cancelVpnReconnect(resetAttempt = true)
+                        vpnProbeFailStreak = 0
                         dispatch(VpnEvent.ConnectOk(verifiedIp))
                         renderState()
                         startMonitor(generation)
@@ -6004,6 +6722,9 @@ class MainActivity : AppCompatActivity() {
                         )
                         dispatch(VpnEvent.ConnectFail(reason))
                         renderState()
+                        scheduleVpnReconnect(s(
+                            "IP publik tidak terverifikasi",
+                            "public IP not verified"))
                     }
                 }
             } catch (e: WgConfException) {
@@ -6035,14 +6756,24 @@ class MainActivity : AppCompatActivity() {
 
     private var monitorGeneration: Long = -1
 
+    // Auto-reconnect VPN: percobaan terjadwal + hitungan probe
+    // gagal beruntun. Maks 5x, backoff 10/30/60/120/240 detik,
+    // fail-closed selama reconnect, hanya bila ada akun ON.
+    private var vpnReconnectAttempt = 0
+    private var vpnReconnectRunnable: Runnable? = null
+    private var vpnProbeFailStreak = 0
+
     private fun startMonitor(generation: Long) {
         monitorGeneration = generation
         mainHandler.postDelayed(object : Runnable {
             override fun run() {
                 if (monitorGeneration != generation ||
                     vpnState.status != VpnStatus.CONNECTED ||
-                    !isCurrent(vpnState, generation)
+                    !isCurrent(vpnState, generation) ||
+                    !anyAccountOn()
                 ) {
+                    // Semua akun OFF: monitor berhenti, tanpa
+                    // probe IP dan tanpa jadwal ulang.
                     return
                 }
                 io.execute {
@@ -6056,6 +6787,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         when {
                             !up -> {
+                                vpnProbeFailStreak = 0
                                 vpnWasFailed = true
                                 EventNotifications.notifyVpnDropped(
                                     this@MainActivity, store
@@ -6073,6 +6805,8 @@ class MainActivity : AppCompatActivity() {
                                 )
                                 stopAllLoading()
                                 renderState()
+                                scheduleVpnReconnect(s(
+                                    "tunnel putus", "tunnel dropped"))
                             }
                             ip != null && lastDirectIp != null && ip == lastDirectIp -> {
                                 vpnWasFailed = true
@@ -6093,10 +6827,25 @@ class MainActivity : AppCompatActivity() {
                                 )
                                 stopAllLoading()
                                 renderState()
+                                scheduleVpnReconnect(s(
+                                    "IP kembali ke IP asli",
+                                    "IP returned to the real IP"))
                             }
                             ip != null -> {
+                                vpnProbeFailStreak = 0
                                 dispatch(VpnEvent.IpRefresh(ip))
                                 renderState()
+                            }
+                            else -> {
+                                // Probe IP gagal: 3x beruntun
+                                // (±60 dtk) = trouble, reconnect.
+                                vpnProbeFailStreak++
+                                if (vpnProbeFailStreak >= 3) {
+                                    vpnProbeFailStreak = 0
+                                    scheduleVpnReconnect(s(
+                                        "probe IP gagal 3x beruntun",
+                                        "IP probe failed 3 times"))
+                                }
                             }
                         }
                     }
@@ -6110,7 +6859,68 @@ class MainActivity : AppCompatActivity() {
         monitorGeneration = -1
     }
 
+    private fun cancelVpnReconnect(resetAttempt: Boolean = false) {
+        vpnReconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        vpnReconnectRunnable = null
+        if (resetAttempt) vpnReconnectAttempt = 0
+    }
+
+    /**
+     * VPN/proxy trouble: jadwalkan auto-reconnect tunnel dengan
+     * backoff anti-spam. Hanya bila ada akun ON yang memakai
+     * tunnel dan VPN memang diinginkan; semua akun OFF = tidak
+     * reconnect, tidak deteksi apa pun. Status tetap FAILED
+     * (fail-closed, IP asli tidak bocor) selama menunggu +
+     * menyambung ulang. Batas 5 percobaan, sesudah itu berhenti
+     * dan pengguna bisa Coba lagi manual.
+     */
+    private fun scheduleVpnReconnect(reason: String) {
+        if (!anyAccountOn() || !store.vpnDesiredOn) return
+        if (vpnReconnectRunnable != null) return
+        if (vpnReconnectAttempt >= VPN_RECONNECT_MAX) {
+            AppLog.log("vpn_reconnect_gave_up")
+            return
+        }
+        val delays = longArrayOf(10_000, 30_000, 60_000, 120_000, 240_000)
+        val delay = delays[vpnReconnectAttempt]
+        vpnReconnectAttempt++
+        val attempt = vpnReconnectAttempt
+        val reconnectMessage = s(
+            "VPN trouble ($reason). Auto-reconnect percobaan " +
+                "$attempt/$VPN_RECONNECT_MAX dalam ${delay / 1000} " +
+                "detik. Trafik tetap diblokir supaya IP asli tidak bocor.",
+            "VPN trouble ($reason). Auto-reconnect attempt " +
+                "$attempt/$VPN_RECONNECT_MAX in ${delay / 1000} " +
+                "seconds. Traffic stays blocked so your real IP " +
+                "does not leak.")
+        // Transisi ConnectFail hanya dari CONNECTING/CONNECTED;
+        // bila sudah FAILED, perbarui pesan status langsung
+        // supaya hitungan mundur reconnect kelihatan di UI.
+        if (vpnState.status == VpnStatus.FAILED) {
+            vpnState = vpnState.copy(message = reconnectMessage)
+        } else {
+            dispatch(VpnEvent.ConnectFail(reconnectMessage))
+        }
+        stopAllLoading()
+        renderState()
+        AppLog.log("vpn_reconnect_scheduled attempt=$attempt")
+        val runnable = Runnable {
+            vpnReconnectRunnable = null
+            if (!anyAccountOn() || !store.vpnDesiredOn) return@Runnable
+            if (vpnState.status != VpnStatus.FAILED) return@Runnable
+            val selected = profiles.firstOrNull {
+                it.id == store.selectedProfileId
+            } ?: profiles.firstOrNull() ?: return@Runnable
+            AppLog.log("vpn_reconnect_attempt attempt=$attempt")
+            requestConnect(selected)
+        }
+        vpnReconnectRunnable = runnable
+        mainHandler.postDelayed(runnable, delay)
+    }
+
     private fun refreshDirectIp() {
+        // Deteksi IP hanya bila ada akun ON yang memakainya.
+        if (!anyAccountOn()) return
         io.execute {
             val ip = IpProbe.fetchPublicIp()
             if (ip != null) lastDirectIp = ip
@@ -6930,7 +7740,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
         store.updateNotifyEnabled = true
-        UpdateWorker.schedule(this)
+        // Semua akun OFF: jadwal tidak dipasang sampai ada akun ON.
+        if (anyAccountOn()) UpdateWorker.schedule(this)
         toast(
             s(
                 "Notifikasi pembaruan berkala nyala.",
@@ -6941,6 +7752,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun maybeAutoUpdateCheck() {
+        // Semua akun OFF: cek pembaruan otomatis tidak jalan.
+        // Cek manual dari dialog Pembaruan tetap bisa (tindakan
+        // pengguna sendiri).
+        if (!anyAccountOn()) return
         if (!store.updateAutoCheck) return
         if (!updateCheckDue(
                 store.lastUpdateCheckMs, System.currentTimeMillis(),
@@ -7350,7 +8165,11 @@ class MainActivity : AppCompatActivity() {
             VpnStatus.DIRECT -> s("VPN mati", "VPN off")
             VpnStatus.CONNECTING -> s("Menyambung VPN…", "Connecting VPN…")
             VpnStatus.CONNECTED -> s("VPN terhubung", "VPN connected")
-            VpnStatus.FAILED -> s("VPN gagal — trafik diblokir", "VPN failed — traffic blocked")
+            VpnStatus.FAILED -> s("VPN gagal — trafik diblokir", "VPN failed — traffic blocked") +
+                if (vpnReconnectRunnable != null)
+                    s("\nAuto-reconnect $vpnReconnectAttempt/$VPN_RECONNECT_MAX terjadwal…",
+                        "\nAuto-reconnect $vpnReconnectAttempt/$VPN_RECONNECT_MAX scheduled…")
+                else ""
         }
         if (::topVpnText.isInitialized) {
             topVpnText.text = when (state.status) {
@@ -7579,6 +8398,7 @@ class MainActivity : AppCompatActivity() {
         private const val HOME_URL = "https://muse.ai"
         private const val CONNECT_TIMEOUT_MS = 30_000L
         private const val MONITOR_INTERVAL_MS = 20_000L
+        private const val VPN_RECONNECT_MAX = 5
         private const val UPDATE_CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000
 
         // Domain yang boleh navigasi di dalam WebView akun: Muse + login.

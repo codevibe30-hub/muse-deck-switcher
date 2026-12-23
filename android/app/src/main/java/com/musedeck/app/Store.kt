@@ -30,7 +30,10 @@ data class Account(
     /** Dipin: tampil paling atas, tidak pindah akun. */
     var pinned: Boolean = false,
     /** Kategori dashboard (YT/Affiliate/Microstock/bebas). Kosong = tanpa kategori. */
-    var category: String = ""
+    var category: String = "",
+    /** Gmail/email akun terdeteksi dari halaman Muse akun ON.
+     *  Terpisah dari email autofill manual; kosong = belum kebaca. */
+    var detectedEmail: String = ""
 )
 
 /** Profil VPN: metadata aman untuk UI. Isi .conf tidak ada di sini. */
@@ -71,7 +74,8 @@ class Store(context: Context) {
                     } ?: SessionStatus.NOT_OPENED,
                     o.optBoolean("sleeping", false),
                     o.optBoolean("pinned", false),
-                    o.optString("category", "").trim().take(40)
+                    o.optString("category", "").trim().take(40),
+                    normalizeEmail(o.optString("detectedEmail", "")) ?: ""
                 )
             }
         } catch (e: Exception) {
@@ -93,9 +97,28 @@ class Store(context: Context) {
                     .put("sleeping", a.sleeping)
                     .put("pinned", a.pinned)
                     .put("category", a.category)
+                    .put("detectedEmail", a.detectedEmail)
             )
         }
         prefs.edit().putString(KEY_ACCOUNTS, arr.toString()).apply()
+    }
+
+    /** Badge belum-dicek per akun (kejadian terdeteksi watcher). */
+    fun unreadCount(accountId: String): Int {
+        val raw = prefs.getString(KEY_UNREAD, null) ?: return 0
+        return try {
+            JSONObject(raw).optInt(accountId, 0).coerceAtLeast(0)
+        } catch (e: Exception) { 0 }
+    }
+
+    fun setUnreadCount(accountId: String, count: Int) {
+        val raw = prefs.getString(KEY_UNREAD, null)
+        val obj = try {
+            if (raw != null) JSONObject(raw) else JSONObject()
+        } catch (e: Exception) { JSONObject() }
+        if (count <= 0) obj.remove(accountId)
+        else obj.put(accountId, count)
+        prefs.edit().putString(KEY_UNREAD, obj.toString()).apply()
     }
 
     var activeAccountId: String?
@@ -632,5 +655,6 @@ class Store(context: Context) {
         private const val KEY_NOTIFY_PERMISSION_ASKED = "notifyPermissionAsked"
         private const val KEY_NOTIFY_SOUND = "notifySound"
         private const val KEY_RECENT_DOWNLOADS = "recentDownloads"
+        private const val KEY_UNREAD = "unreadCounts"
     }
 }

@@ -23,6 +23,8 @@
   let lastIdentityStatusKey = "";
   let authCheckLastAt = 0;
   const installedNames = new Set();
+  const installedSkills = new Set();
+  const installedRepos = new Set();
   const installedDiag = { api: 0, settings: 0, action: 0, flight: 0, dom: 0,
     rute: 0, actions: [], preload: "?", ruteStatus: "", catatan: "" };
   let installedSource = "api";
@@ -47,11 +49,20 @@
   }
 
   function reportStatusSafe(authState, botState) {
-    const key = authState + "|" + botState;
+    // Cuplikan pesan terakhir agent untuk notifikasi per akun.
+    let lastMessage = "";
+    try {
+      if (typeof kandidatBalasan === "function") {
+        lastMessage = kandidatBalasan().slice(0, 400);
+      }
+    } catch (_) {}
+    const key = authState + "|" + botState + "|" +
+      lastMessage.slice(0, 80);
     if (key === lastStatusKey) return;
     lastStatusKey = key;
     try {
-      if (postBridge({ type: "status", authState: authState, botState: botState })) return;
+      if (postBridge({ type: "status", authState: authState,
+          botState: botState, lastMessage: lastMessage })) return;
       if (window.MuseAndroid && typeof window.MuseAndroid.reportStatus === "function") {
         window.MuseAndroid.reportStatus(authState, botState);
       }
@@ -114,7 +125,11 @@
     reportUsageStatus("berhasil", "sisa " + obj.remainingPercent + "%" +
       (obj.resetText ? ", " + obj.resetText.toLowerCase() : "") +
       (typeof obj.extraRemainingPercent === "number"
-        ? ", bonus sisa " + obj.extraRemainingPercent + "%"
+        ? ", bonus sisa " + obj.extraRemainingPercent + "%" +
+          (typeof obj.bonusTotal === "number"
+            ? " (" + obj.bonusBalance + "/" + obj.bonusTotal +
+              (obj.bonusUnit ? " " + obj.bonusUnit : "") + ")"
+            : ", total bonus belum kebaca")
         : obj.bonusState === "kosong"
           ? ", akun ini tidak ada bonus topup di data subscription"
           : ", bonus belum kebaca dari data subscription"));
@@ -153,7 +168,7 @@
   // skill/plugin/repo/tool/connector/app/extension.
   const INSTALLED_KEY_RE = /skill|plugin|repo|extension|connector|tool|app/i;
   const INSTALLED_SKIP_RE = /^(messages?|conversations?|turns|history|content|contents|prompt|prompts|choices|parts|examples|suggestions|tool_calls|toolCalls|delta|deltas|recipients|senders|emails|from|to|cc|bcc)$/i;
-  function tambahInstalled(nama, ket) {
+  function tambahInstalled(nama, ket, jenis) {
     if (typeof nama !== "string") return;
     const n = nama.trim();
     if (n.length < 2 || n.length > 80) return;
@@ -164,6 +179,9 @@
       installedDiag[installedSource] =
         (installedDiag[installedSource] || 0) + 1;
     }
+    // Pisahkan skill vs repo sejak sumbernya, jangan digabung.
+    if (jenis === "repo") installedRepos.add(n + k);
+    else if (jenis === "skill") installedSkills.add(n + k);
   }
   function extractInstalled(node, depth, seen) {
     if (!node || typeof node !== "object" || depth > 12) return;
@@ -184,14 +202,18 @@
         const items = Array.isArray(v) ? v
           : (v && typeof v === "object" ? Object.values(v) : null);
         if (items) {
+          const jenis = /repo/i.test(lk) ? "repo" : "skill";
           for (const item of items.slice(0, 100)) {
-            if (typeof item === "string") { tambahInstalled(item, ""); continue; }
+            if (typeof item === "string") {
+              tambahInstalled(item, "", jenis); continue;
+            }
             if (!item || typeof item !== "object") continue;
             tambahInstalled(
               item.name || item.title || item.label || item.displayName ||
               item.display_name || item.slug || item.command || item.repo ||
               item.repository || item.id,
-              item.description || item.desc || item.subtitle);
+              item.description || item.desc || item.subtitle,
+              (item.repo || item.repository) ? "repo" : jenis);
           }
         }
       }
@@ -280,6 +302,17 @@
           if (b > 0 && Number.isFinite(a)) {
             extra.extraRemainingPercent = clampPct(
               labelTerpakai ? 100 - (a / b) * 100 : (a / b) * 100);
+            // Jumlah absolut dari label yang sama: pecahan a/b =
+            // sisa/total, kecuali label eksplisit bilang terpakai
+            // (a = terpakai, sisa = b - a). Satuan diambil dari
+            // kata/simbol persis sesudah pecahan bila ada.
+            extra.bonusTotal = b;
+            extra.bonusBalance = labelTerpakai ? Math.max(0, b - a) : a;
+            const unit = topupLabelVal.match(
+              /[\d.,]+\s*\/\s*[\d.,]+\s*([A-Za-z$€£]{1,16})/);
+            if (unit && !/sisa|terpakai|remaining|used/i.test(unit[1])) {
+              extra.bonusUnit = unit[1];
+            }
           }
         }
         if (typeof extra.extraRemainingPercent === "number") {
@@ -293,7 +326,11 @@
         (u.bonus && typeof u.bonus === "object") ? u.bonus : null,
       ].filter(Boolean);
       for (const bs of bonusSumber) {
-        if (typeof extra.extraRemainingPercent === "number") break;
+        // Persen dari label tetap prioritas, tapi jumlah absolut
+        // (topupBalance/topupTotal) tetap dicari walau persen
+        // sudah terbaca: total kuota Bonus ditampilkan apa adanya.
+        const persenSudahAda =
+          typeof extra.extraRemainingPercent === "number";
         const bal = [bs.topupBalance, bs.topup_balance, bs.bonusBalance,
           bs.bonus_balance, bs.extraBalance, bs.extra_balance,
           bs.balance, bs.remaining, bs.remainingBalance, bs.remaining_balance]
@@ -303,9 +340,16 @@
           bs.total, bs.limit, bs.granted, bs.grantedTotal, bs.granted_total]
           .find((v) => typeof v === "number" && Number.isFinite(v));
         if (typeof tot === "number" && tot > 0 && typeof bal === "number") {
-          extra.extraRemainingPercent = clampPct((bal / tot) * 100);
+          if (typeof extra.bonusTotal !== "number") {
+            extra.bonusBalance = bal;
+            extra.bonusTotal = tot;
+          }
+          if (!persenSudahAda) {
+            extra.extraRemainingPercent = clampPct((bal / tot) * 100);
+          }
           break;
         }
+        if (persenSudahAda) continue;
         const pctSisa = [bs.remainingPercent, bs.remaining_percent,
           bs.bonusRemainingPercent, bs.bonus_remaining_percent,
           bs.extraRemainingPercent, bs.extra_remaining_percent]
@@ -1036,10 +1080,14 @@
   function kirimInstalled() {
     if (!installedNames.size) return false;
     const daftar = Array.from(installedNames).slice(0, 100);
-    const key = daftar.join("|");
+    const skills = Array.from(installedSkills).slice(0, 100);
+    const repos = Array.from(installedRepos).slice(0, 100);
+    const key = daftar.join("|") + "#" + skills.join("|") +
+      "#" + repos.join("|");
     if (key !== lastInstalledKey) {
       lastInstalledKey = key;
-      postBridge({ type: "installed", items: daftar });
+      postBridge({ type: "installed", items: daftar,
+        skills: skills, repos: repos });
     }
     reportInstalledStatus("berhasil",
       daftar.length + " repo/skill terbaca — " + diagInstalledText());
@@ -1056,7 +1104,7 @@
           if (!isVisible(a)) return;
           const m = (a.href || "").match(/github\.com\/([\w.-]+)\/([\w.-]+)/i);
           if (m && !/^(login|join|settings|features|about|pricing)$/i.test(m[1])) {
-            installedNames.add(m[1] + "/" + m[2].replace(/\.git$/, ""));
+            tambahInstalled(m[1] + "/" + m[2].replace(/\.git$/, ""), "", "repo");
           }
         });
       });
@@ -1077,7 +1125,8 @@
               .split("\n")[0].trim();
             if (t.length >= 2 && t.length <= 80 && !judulRe.test(t) &&
                 !/^(tambah|add|baru|new|lihat|see|semua|all|atur|manage|pengaturan|settings)$/i.test(t)) {
-              installedNames.add(t);
+              tambahInstalled(t, "",
+                /repo/i.test(ht) ? "repo" : "skill");
               ketemu++;
             }
           });
@@ -1091,7 +1140,7 @@
         if (!isVisible(el)) return;
         const t = ((el.getAttribute("aria-label") || el.innerText ||
           el.textContent || "").trim()).split("\n")[0].trim();
-        if (t.length >= 2 && t.length <= 80) installedNames.add(t);
+        if (t.length >= 2 && t.length <= 80) tambahInstalled(t, "", "skill");
       });
     } catch (_) {}
     installedDiag.dom = installedNames.size - sebelumDom;
@@ -1403,6 +1452,123 @@
       return origSend.apply(this, arguments);
     };
   }
+
+  // ---- Broadcast: kirim satu pesan ke chat agent akun ini ----
+  // Dipanggil native per akun ON terpilih. Isi composer halaman
+  // (textarea/contenteditable yang tampil), klik tombol kirim,
+  // verifikasi composer kosong / pesan tampil. Token anti-dobel:
+  // token sama tidak pernah dikirim dua kali di halaman ini.
+  window.__museBroadcastTokens = window.__museBroadcastTokens || {};
+  window.__museBroadcastSend = function (pesan, token) {
+    const lapor = (ok, alasan) => {
+      try {
+        postBridge({ type: "broadcastResult", token: token,
+          ok: !!ok, reason: alasan || "" });
+      } catch (_) {}
+    };
+    try {
+      if (window.__museBroadcastTokens[token]) {
+        lapor(false, "token sama sudah pernah dikirim, dilewati");
+        return;
+      }
+      const composer = Array.from(document.querySelectorAll(
+        'textarea, [contenteditable="true"]'))
+        .filter((el) => isVisible(el))
+        .sort((a, b) =>
+          b.getBoundingClientRect().bottom -
+          a.getBoundingClientRect().bottom)[0];
+      if (!composer) { lapor(false, "composer chat tidak ketemu"); return; }
+      composer.focus();
+      if (composer.tagName === "TEXTAREA" || composer.tagName === "INPUT") {
+        const setter = Object.getOwnPropertyDescriptor(
+          Object.getPrototypeOf(composer), "value");
+        if (setter && setter.set) setter.set.call(composer, pesan);
+        else composer.value = pesan;
+        composer.dispatchEvent(new Event("input", { bubbles: true }));
+        composer.dispatchEvent(new Event("change", { bubbles: true }));
+      } else {
+        document.execCommand("selectAll", false, null);
+        document.execCommand("insertText", false, pesan);
+        composer.dispatchEvent(new InputEvent("input",
+          { bubbles: true, inputType: "insertText", data: pesan }));
+      }
+      const isiComposer = () => (composer.value != null
+        ? composer.value : (composer.innerText || "")).trim();
+      setTimeout(() => {
+        if (!isiComposer()) {
+          lapor(false, "composer tidak terisi");
+          return;
+        }
+        const tombol = Array.from(document.querySelectorAll(
+          'button[aria-label*="send" i], button[aria-label*="kirim" i], ' +
+          'button[type="submit"], [role="button"][aria-label*="send" i]'))
+          .filter((el) => isVisible(el) && !el.disabled)[0];
+        if (!tombol) {
+          lapor(false, "tombol kirim tidak ketemu, pesan tertinggal di composer");
+          return;
+        }
+        window.__museBroadcastTokens[token] = Date.now();
+        tombol.click();
+        let cek = 0;
+        const timer = setInterval(() => {
+          cek++;
+          if (!isiComposer()) {
+            clearInterval(timer);
+            lapor(true, "composer kosong sesudah klik kirim");
+          } else if (cek >= 10) {
+            clearInterval(timer);
+            lapor(false, "composer masih berisi sesudah klik kirim");
+          }
+        }, 500);
+      }, 600);
+    } catch (e) {
+      lapor(false, "error: " + String((e && e.message) || e).slice(0, 80));
+    }
+  };
+
+  // ---- Laporan agent: kirim permintaan, tangkap balasannya ----
+  // Balasan dicari sebagai blok teks pesan terbaru yang berubah
+  // sesudah kirim dan stabil; selector halaman Muse belum
+  // terbukti, jadi kegagalan dilaporkan jujur, bukan dikarang.
+  function kandidatBalasan() {
+    const els = Array.from(document.querySelectorAll(
+      '[data-testid*="message" i], article, [class*="prose" i], ' +
+      '[class*="markdown" i]'))
+      .filter((el) => isVisible(el))
+      .map((el) => (el.innerText || "").trim())
+      .filter((x) => x.length >= 20);
+    return els.length ? els[els.length - 1] : "";
+  }
+  window.__museReportRequest = function (pesan, token) {
+    const sebelum = kandidatBalasan();
+    window.__museBroadcastSend(pesan, token);
+    let stabil = "";
+    let stabilHitung = 0;
+    let cek = 0;
+    const timer = setInterval(() => {
+      cek++;
+      const kini = kandidatBalasan();
+      const stopBtn = document.querySelector(
+        'button[aria-label*="Stop" i], [data-testid*="stop" i]');
+      const lagiJawab = !!(stopBtn && isVisible(stopBtn));
+      if (kini && kini !== sebelum && !lagiJawab) {
+        if (kini === stabil) stabilHitung++;
+        else { stabil = kini; stabilHitung = 0; }
+        if (stabilHitung >= 4) {
+          clearInterval(timer);
+          postBridge({ type: "reportReply", token: token,
+            ok: true, text: stabil.slice(0, 8000) });
+          return;
+        }
+      }
+      if (cek >= 240) {
+        clearInterval(timer);
+        postBridge({ type: "reportReply", token: token,
+          ok: false,
+          reason: "balasan agent tidak tertangkap dalam 2 menit" });
+      }
+    }, 500);
+  };
 
   setInterval(scanPage, 1600);
   setTimeout(scanPage, 600);

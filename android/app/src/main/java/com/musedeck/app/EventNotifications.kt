@@ -156,7 +156,8 @@ object EventNotifications {
         store: Store,
         accountId: String,
         accountName: String,
-        approval: Boolean
+        approval: Boolean,
+        snippet: String = ""
     ) {
         if (!store.notifyMessages) return
         val id = indonesian(store)
@@ -177,16 +178,19 @@ object EventNotifications {
                 if (id) "Pesan baru \u2014 $accountName"
                 else "New message \u2014 $accountName"
             },
-            body = if (approval) {
-                if (id) "Ada kartu izin yang menunggu keputusanmu. " +
-                    "Ketuk untuk membuka akun ini."
-                else "A permission card is waiting for your decision. " +
-                    "Tap to open this account."
-            } else {
-                if (id) "Agent selesai menjawab. Ketuk untuk membuka " +
-                    "akun ini."
-                else "The agent finished replying. Tap to open " +
-                    "this account."
+            // Isi = pesan langsung dari Muse akun itu (cuplikan
+            // pesan terakhir agent), bukan teks generik. Cuplikan
+            // kosong = label jujur, tidak dikarang.
+            body = snippet.trim().take(400).ifBlank {
+                if (approval) {
+                    if (id) "Ada kartu izin yang menunggu keputusanmu."
+                    else "A permission card is waiting for your decision."
+                } else {
+                    if (id) "Agent selesai menjawab (cuplikan pesan " +
+                        "tidak terbaca)."
+                    else "The agent finished replying (message " +
+                        "snippet not read)."
+                }
             },
             priority = NotificationCompat.PRIORITY_HIGH,
             importance = NotificationManager.IMPORTANCE_HIGH,
