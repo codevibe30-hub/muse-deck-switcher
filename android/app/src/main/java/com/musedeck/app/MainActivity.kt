@@ -194,8 +194,12 @@ class MainActivity : AppCompatActivity() {
     private var syncSuccessCount = 0
     private var syncFailCount = 0
     // Filter kategori dashboard: null = Semua, "" = Tanpa kategori,
-    // selain itu nama kategori. Bawaan YT/Affiliate/Microstock +
-    // kategori bebas buatan pengguna dari kartu akun.
+    // OFF_FILTER = kategori tetap Off, selain itu nama kategori.
+    // Bawaan YT/Affiliate/Microstock + kategori bebas buatan
+    // pengguna dari kartu akun. Akun OFF (sleeping, switch mati di
+    // kartu dashboard, hemat RAM) hanya tampil di Off; akun ON
+    // tampil normal di kategorinya dan tidak tampil di Off.
+    // Kategori asal akun OFF tetap disimpan di account.category.
     private var categoryFilter: String? = null
     // Notif latar: status bot per akun dari bridge + anti-spam.
     private var appInForeground = true
@@ -691,11 +695,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun cycleAccount(delta: Int) {
-        if (accounts.size < 2) return
-        val current = accounts.indexOfFirst { it.id == activeAccountId }
-        val next = ((current + delta) % accounts.size + accounts.size) %
-            accounts.size
-        switchAccount(accounts[next].id)
+        // Shortcut pindah akun hanya mengitari akun ON.
+        val on = accounts.filter { !it.sleeping }
+        if (on.size < 2) return
+        val current = on.indexOfFirst { it.id == activeAccountId }
+        val next = if (current < 0) 0 else
+            ((current + delta) % on.size + on.size) % on.size
+        switchAccount(on[next].id)
     }
 
     override fun onResume() {
@@ -728,7 +734,10 @@ class MainActivity : AppCompatActivity() {
         // proses + WebView akun tetap hidup dan bridge tetap
         // bisa melaporkan approval/pesan selesai. WebView TIDAK
         // di-pause di sini, timer JS-nya harus tetap jalan.
-        if (::store.isInitialized && store.notifyMessages) {
+        // Watcher hanya untuk akun ON: bila semua OFF tidak ada
+        // WebView yang dipantau, layanan latar tidak dinyalakan.
+        if (::store.isInitialized && store.notifyMessages &&
+            accounts.any { !it.sleeping }) {
             WatchService.start(this)
         }
     }
@@ -1674,14 +1683,23 @@ class MainActivity : AppCompatActivity() {
         // berebut WebView tersembunyi dengan sinkron manual.
         bgRefreshQueue.clear()
         syncQueue.clear()
-        syncQueue.addAll(accounts.map { it.id })
+        // Akun OFF dikeluarkan dari sync (hemat RAM): WebView-nya
+        // tidak dibuat hanya untuk mengambil kuota/avatar.
+        val onAccounts = accounts.filter { !it.sleeping }
+        if (onAccounts.isEmpty()) {
+            toast(s(
+                "Semua akun OFF, tidak ada yang disinkronkan.",
+                "All accounts are OFF, nothing to sync."))
+            return
+        }
+        syncQueue.addAll(onAccounts.map { it.id })
         syncSuccessCount = 0
         syncFailCount = 0
         syncInProgress = true
         updateSyncButton()
         toast(s(
-            "Menyinkronkan kuota + avatar ${accounts.size} akun\u2026",
-            "Syncing quota + avatar for ${accounts.size} accounts\u2026"
+            "Menyinkronkan kuota + avatar ${onAccounts.size} akun ON\u2026",
+            "Syncing quota + avatar for ${onAccounts.size} ON accounts\u2026"
         ))
         nextSyncAccount()
     }
@@ -1702,7 +1720,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val account = accounts.firstOrNull { it.id == id }
-        if (account == null || vpnState.blocked) {
+        if (account == null || account.sleeping) {
+            // Dimatikan di tengah sync: lewati, bukan kegagalan.
+            nextSyncAccount()
+            return
+        }
+        if (vpnState.blocked) {
             syncFailCount++
             nextSyncAccount()
             return
@@ -1735,9 +1758,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun finishSyncAccount(id: String) {
+    private fun finishSyncAccount(id: String, count: Boolean = true) {
         if (syncCurrentId != id) return
-        if (syncQuotaSeen) syncSuccessCount++ else syncFailCount++
+        if (count) {
+            if (syncQuotaSeen) syncSuccessCount++ else syncFailCount++
+        }
         syncCurrentId = null
         syncHiddenWebView?.let { web ->
             (web.parent as? ViewGroup)?.removeView(web)
@@ -1851,9 +1876,16 @@ class MainActivity : AppCompatActivity() {
             (defaultCategories() + custom).toMutableList()
         }
         var changed = stored == null
+        // "Off" kini kategori tetap bawaan aplikasi, bukan kategori
+        // pengguna: buang dari daftar terkelola bila pernah dibuat.
+        // account.category akun tidak disentuh.
+        if (base.removeAll { it.equals("Off", ignoreCase = true) }) {
+            changed = true
+        }
         for (account in accounts) {
             val cat = account.category.trim()
             if (cat.isNotBlank() &&
+                !cat.equals("Off", ignoreCase = true) &&
                 base.none { it.equals(cat, ignoreCase = true) }) {
                 base.add(cat)
                 changed = true
@@ -1863,7 +1895,8 @@ class MainActivity : AppCompatActivity() {
         return base
     }
 
-    private fun allCategories(): List<String> = categories.toList()
+    private fun allCategories(): List<String> =
+        categories.filterNot { it.equals("Off", ignoreCase = true) }
 
     /** Nama kanonis kategori yang sudah ada, atau null bila baru. */
     private fun existingCategory(raw: String): String? {
@@ -1876,6 +1909,8 @@ class MainActivity : AppCompatActivity() {
     private fun addCategory(raw: String): String? {
         val clean = raw.trim().take(40)
         if (clean.isBlank()) return null
+        // Nama Off dicadangkan untuk kategori tetap akun OFF.
+        if (clean.equals("Off", ignoreCase = true)) return null
         existingCategory(clean)?.let { return it }
         categories.add(clean)
         store.saveCategories(categories)
@@ -1940,6 +1975,12 @@ class MainActivity : AppCompatActivity() {
                 val v = input.text.toString().trim().take(40)
                 if (v.isBlank() ||
                     v.equals(category, ignoreCase = true)) {
+                    return@setPositiveButton
+                }
+                if (v.equals("Off", ignoreCase = true)) {
+                    toast(s(
+                        "Nama Off dicadangkan untuk akun OFF.",
+                        "The name Off is reserved for OFF accounts."))
                     return@setPositiveButton
                 }
                 val clash = existingCategory(v)
@@ -2039,9 +2080,12 @@ class MainActivity : AppCompatActivity() {
             return if (idx >= 0) idx else order.size
         }
         val filtered = when (val f = categoryFilter) {
-            null -> accounts
-            "" -> accounts.filter { it.category.isBlank() }
-            else -> accounts.filter {
+            // Off: hanya akun OFF. Selain itu hanya akun ON,
+            // sesuai kategorinya masing-masing.
+            OFF_FILTER -> accounts.filter { it.sleeping }
+            null -> accounts.filter { !it.sleeping }
+            "" -> accounts.filter { !it.sleeping && it.category.isBlank() }
+            else -> accounts.filter { !it.sleeping &&
                 it.category.trim().equals(f, ignoreCase = true) }
         }
         return filtered.sortedWith(
@@ -2103,7 +2147,9 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             styleCategoryChip(btn, selected)
-            if (value != null) {
+            // Chip Off bukan target drag: ON/OFF hanya lewat switch
+            // kartu, drag tidak boleh mengubah state ON/OFF.
+            if (value != null && value != OFF_FILTER) {
                 btn.setOnDragListener { _, event ->
                     when (event.action) {
                         android.view.DragEvent.ACTION_DRAG_ENTERED -> {
@@ -2121,7 +2167,7 @@ class MainActivity : AppCompatActivity() {
                                 ?.getItemAt(0)?.text?.toString()
                             val account = accounts.firstOrNull {
                                 it.id == accountId }
-                            if (account != null) {
+                            if (account != null && !account.sleeping) {
                                 setAccountCategory(account, value)
                             }
                             true
@@ -2135,6 +2181,9 @@ class MainActivity : AppCompatActivity() {
         chip(s("Semua", "All"), null)
         for (cat in allCategories()) chip(cat, cat, manage = cat)
         chip(s("Tanpa kategori", "No category"), "")
+        // Kategori tetap Off: tidak bisa dihapus/diganti nama
+        // (tanpa manage), isinya akun OFF saja.
+        chip("Off", OFF_FILTER)
         // Chip + : tambah kategori langsung dari dashboard,
         // kategori kosong tetap tampil + jadi target drag.
         val addBtn = smallButton("+") { addCategoryDialog() }.apply {
@@ -2156,6 +2205,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun setAccountCategory(account: Account, raw: String) {
         val clean = raw.trim().take(40)
+        if (clean.equals("Off", ignoreCase = true)) {
+            toast(s(
+                "Nama Off dicadangkan untuk akun OFF; pakai switch " +
+                    "di kartu akun untuk mematikan akun.",
+                "The name Off is reserved for OFF accounts; use " +
+                    "the switch on the account card to turn it off."))
+            return
+        }
         // Kategori baru dari kartu akun ikut masuk daftar terkelola.
         account.category = if (clean.isBlank()) "" else
             addCategory(clean) ?: clean
@@ -2239,15 +2296,24 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 0, 0, dp(12))
         })
         val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        if (accounts.isEmpty()) {
+        // Akun OFF tidak ditawarkan untuk dibuka (hemat RAM);
+        // nyalakan dulu lewat switch di dashboard kategori Off.
+        val onAccounts = accounts.filter { !it.sleeping }
+        if (onAccounts.isEmpty()) {
             rows.addView(label(
-                s("Belum ada akun", "No accounts yet"), 15f,
+                if (accounts.isEmpty()) s("Belum ada akun", "No accounts yet")
+                else s(
+                    "Semua akun OFF. Nyalakan lewat switch di " +
+                        "dashboard kategori Off.",
+                    "All accounts are OFF. Turn one on with its " +
+                        "switch in the dashboard Off category."), 15f,
                 color = inkSecondary
             ).apply { setPadding(dp(4), dp(10), dp(4), dp(10)) })
         }
         val palette = listOf("#7d9db3", "#b07a4a", "#5da24a", "#8a5fc0", "#c05a7a", "#4a9db0")
         var popupRef: PopupWindow? = null
-        for ((index, account) in accounts.sortedByDescending { it.pinned }.withIndex()) {
+        val sortedOn = onAccounts.sortedByDescending { it.pinned }
+        for ((index, account) in sortedOn.withIndex()) {
             val selected = account.id == activeAccountId
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -2336,7 +2402,7 @@ class MainActivity : AppCompatActivity() {
                 })
             }
             rows.addView(row)
-            if (index < accounts.lastIndex) {
+            if (index < sortedOn.lastIndex) {
                 rows.addView(View(this).apply {
                     setBackgroundColor(hairline)
                     layoutParams = LinearLayout.LayoutParams(
@@ -2392,12 +2458,25 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 .apply { bottomMargin = dp(6) }
-            setOnClickListener { switchAccount(account.id) }
+            setOnClickListener {
+                if (account.sleeping) {
+                    toast(s(
+                        "${account.name} OFF. Nyalakan switch-nya " +
+                            "dulu untuk membuka akun ini.",
+                        "${account.name} is OFF. Turn its switch " +
+                            "on first to open this account."))
+                } else {
+                    switchAccount(account.id)
+                }
+            }
             // Tekan lama lalu seret kartu ke chip kategori di atas:
             // lepas di chip = masuk kategori itu, lepas di luar =
             // batal. Ketuk biasa tetap masuk akun, scroll tetap
             // jalan sebelum tekan lama terpicu.
             setOnLongClickListener {
+                // Akun OFF tidak bisa di-drag: state ON/OFF hanya
+                // berubah lewat switch, kategori asal tetap utuh.
+                if (account.sleeping) return@setOnLongClickListener true
                 val clip = android.content.ClipData.newPlainText(
                     "accountId", account.id)
                 alpha = 0.55f
@@ -2469,8 +2548,9 @@ class MainActivity : AppCompatActivity() {
         })
         // Label kategori ringkas di bawah nama/status.
         main.addView(label(
-            account.category.trim().ifBlank {
-                s("Tanpa kategori", "No category") },
+            (if (account.sleeping) "OFF \u00b7 " else "") +
+                account.category.trim().ifBlank {
+                    s("Tanpa kategori", "No category") },
             11f, bold = true,
             color = if (account.category.isBlank()) inkSecondary else accent
         ).apply {
@@ -2520,6 +2600,31 @@ class MainActivity : AppCompatActivity() {
                 .setNegativeButton(s("Batal", "Cancel"), null)
                 .show()
         })
+        // Switch ON/OFF per akun (hemat RAM): OFF = WebView
+        // dihancurkan + keluar dari sync/watcher, akun hanya
+        // tampil di kategori Off. State persisten (sleeping).
+        val onOffSwitch = SwitchCompat(this).apply {
+            text = if (account.sleeping) "OFF" else "ON"
+            textSize = 11f
+            setTextColor(if (account.sleeping) inkSecondary else accent)
+            setTypeface(typeface, Typeface.BOLD)
+            minHeight = dp(40)
+            setPadding(dp(2), 0, dp(2), 0)
+            contentDescription = s(
+                "Switch ON/OFF ${account.name}, sekarang " +
+                    if (account.sleeping) "OFF" else "ON",
+                "ON/OFF switch for ${account.name}, currently " +
+                    if (account.sleeping) "OFF" else "ON")
+            // isChecked sebelum listener: render ulang tidak
+            // memicu perubahan state palsu.
+            isChecked = !account.sleeping
+            setOnCheckedChangeListener { _, checked ->
+                setAccountOnOff(account, checked)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(40))
+        }
+        head.addView(onOffSwitch)
         cardView.addView(head)
         cardView.addView(usageBar("Weekly", weekly))
         cardView.addView(usageBar("Bonus", bonus))
@@ -2527,17 +2632,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun switchAccount(id: String) {
-        closeDashboard()
-        if (id == activeAccountId) {
-            // Ketuk akun aktif yang tidur: bangunkan.
-            val account = accounts.firstOrNull { it.id == id }
-            if (account?.sleeping == true) wakeAccount(account)
+        // Akun OFF tidak dibuka dari jalur mana pun (kartu, popup,
+        // shortcut, notifikasi): nyalakan switch-nya dulu di
+        // dashboard. WebView-nya memang tidak ada (hemat RAM).
+        val target = accounts.firstOrNull { it.id == id }
+        if (target?.sleeping == true) {
+            toast(s(
+                "${target.name} OFF. Nyalakan switch-nya di " +
+                    "dashboard kategori Off dulu.",
+                "${target.name} is OFF. Turn its switch on in " +
+                    "the dashboard Off category first."))
+            openDashboard()
             return
         }
+        closeDashboard()
+        if (id == activeAccountId) return
         activeAccountId = id
-        accounts.firstOrNull { it.id == id }?.let {
-            if (it.sleeping) it.sleeping = false
-        }
         store.saveAccounts(accounts)
         touchAccount(id, null)
         store.activeAccountId = id
@@ -2588,37 +2698,70 @@ class MainActivity : AppCompatActivity() {
      * tetap tersimpan sehingga bangun tidak perlu login ulang selama
      * sesi server masih valid. VPN global + isolasi tidak berubah.
      */
+    /**
+     * Switch ON/OFF kartu dashboard. OFF memakai state sleeping
+     * persisten yang sama: WebView dihancurkan, keluar dari
+     * refresh/sync latar + watcher/notifikasi, sesi/cookie/cache
+     * profil tidak dihapus, kategori asal tetap disimpan. ON
+     * hanya menandai akun hidup lagi; WebView dibuat malas saat
+     * akun dibuka, jadi menyalakan tidak langsung makan RAM.
+     */
+    private fun setAccountOnOff(account: Account, on: Boolean) {
+        if (on) {
+            if (!account.sleeping) return
+            account.sleeping = false
+            store.saveAccounts(accounts)
+            AppLog.log("account_on")
+            renderAccounts()
+            toast(s(
+                "${account.name} ON, balik ke kategori " +
+                    account.category.trim().ifBlank { "Tanpa kategori" } +
+                    ". Ketuk kartunya untuk membuka.",
+                "${account.name} is ON, back in category " +
+                    account.category.trim().ifBlank { "No category" } +
+                    ". Tap its card to open it."))
+        } else {
+            sleepAccount(account)
+        }
+    }
+
     private fun sleepAccount(account: Account) {
         if (account.sleeping) return
         account.sleeping = true
         store.saveAccounts(accounts)
+        // Keluar dari antrean latar: refresh + sync tidak boleh
+        // membuat WebView akun OFF lagi.
+        bgRefreshQueue.removeAll { it == account.id }
+        if (bgRefreshAccountId == account.id) {
+            finishBackgroundRefresh(account.id)
+        }
+        syncQueue.removeAll { it == account.id }
+        if (syncCurrentId == account.id) {
+            finishSyncAccount(account.id, count = false)
+        }
         webViews.remove(account.id)?.let { web ->
             (web.parent as? ViewGroup)?.removeView(web)
             web.stopLoading()
             web.destroy()
         }
         isolationHandlers.keys.removeAll { it !in webViews.values }
+        downloadNameHandlers.keys.removeAll { it !in webViews.values }
         AppLog.log("account_slept")
         toast(
             s(
-                "Akun ${account.name} ditidurkan. WebView dimatikan " +
-                    "hemat RAM; sesi tetap tersimpan.",
-                "Account ${account.name} is sleeping. Its WebView is " +
-                    "off to save RAM; the session stays saved."
+                "${account.name} OFF. WebView dimatikan hemat RAM; " +
+                    "sesi tetap tersimpan, akun tampil di kategori Off.",
+                "${account.name} is OFF. Its WebView is destroyed " +
+                    "to save RAM; the session stays saved and the " +
+                    "account shows in the Off category."
             )
         )
         if (account.id == activeAccountId) {
-            val next = accounts.firstOrNull { !it.sleeping }
-            if (next != null) {
-                activeAccountId = next.id
-                store.activeAccountId = next.id
-                touchAccount(next.id, null)
-                renderAccounts()
-                showAccount(next.id, loadHome = !vpnState.blocked)
-            } else {
-                renderAccounts()
-                showAccount(account.id, loadHome = false)
-            }
+            // Akun aktif dimatikan: pindah aman ke dashboard,
+            // tanpa crash dan tanpa logout. activeAccountId
+            // tetap menunjuk akun ini sampai akun ON lain dibuka.
+            hideSleepingPlaceholder()
+            openDashboard()
         } else {
             renderAccounts()
         }
@@ -3999,6 +4142,10 @@ class MainActivity : AppCompatActivity() {
      * spam. Di depan layar pengguna sudah melihatnya sendiri.
      */
     private fun onBotState(accountId: String, botState: String) {
+        // Akun OFF keluar dari watcher/notifikasi selama OFF.
+        if (accounts.firstOrNull { it.id == accountId }?.sleeping == true) {
+            return
+        }
         val prev = lastBotStateByAccount[accountId]
         lastBotStateByAccount[accountId] = botState
         if (appInForeground || prev == null || prev == botState) return
@@ -7285,6 +7432,9 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_OPEN_ACCOUNT_ID = "openAccountId"
+        // Sentinel filter kategori tetap Off (bukan nama kategori
+        // pengguna; nama "Off" dicadangkan, tidak bisa dibuat).
+        private const val OFF_FILTER = "\u0000OFF"
         private const val MAX_DOWNLOAD_BYTES = 1024L * 1024 * 1024
 
         // Document-start, every frame: (1) remember Blob objects

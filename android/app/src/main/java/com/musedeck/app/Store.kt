@@ -23,7 +23,9 @@ data class Account(
     var emailAutofill: Boolean = true,
     var lastActiveMs: Long = 0L,
     var sessionStatus: SessionStatus = SessionStatus.NOT_OPENED,
-    /** WebView dimatikan hemat RAM; sesi profil tetap tersimpan. */
+    /** OFF (switch dashboard): WebView dimatikan hemat RAM,
+     *  hanya tampil di kategori Off; sesi profil + kategori
+     *  asal tetap tersimpan. Default false = ON. */
     var sleeping: Boolean = false,
     /** Dipin: tampil paling atas, tidak pindah akun. */
     var pinned: Boolean = false,
