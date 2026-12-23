@@ -2896,7 +2896,7 @@ class MainActivity : AppCompatActivity() {
                     if (sendCurrent !== job) return
                     waited++
                     val url = web.url.orEmpty()
-                    if (url.contains("muse.ai") && waited >= 4) {
+                    if (url.contains("muse.ai") && waited >= 2) {
                         injectSend(web, job)
                     } else if (waited >= 40) {
                         finishSendJob(false,
@@ -2909,7 +2909,7 @@ class MainActivity : AppCompatActivity() {
             }
             mainHandler.postDelayed(poll, 1_000L)
         }
-        val timeoutMs = if (job.isReport) 180_000L else 45_000L
+        val timeoutMs = if (job.isReport) 180_000L else 60_000L
         val timeout = Runnable {
             if (sendCurrent === job) {
                 finishSendJob(false,
@@ -2927,16 +2927,22 @@ class MainActivity : AppCompatActivity() {
         val js = "window.$fn && window.$fn(" +
             JSONObject.quote(job.message) + ", " +
             JSONObject.quote(job.token) + ")"
-        web.evaluateJavascript(js) { raw ->
-            if (raw == "null" && sendCurrent === job) {
-                // Bridge belum ter-inject: coba lagi sebentar.
-                mainHandler.postDelayed({
-                    if (sendCurrent === job) {
-                        web.evaluateJavascript(js, null)
-                    }
-                }, 2_000L)
+        // Bridge di-inject di onPageFinished; SPA/WebView tersembunyi
+        // yang baru dimuat bisa belum siap. Coba lagi tiap 2 detik
+        // sampai fungsi bridge menjawab true (maks ~24 detik);
+        // token anti-dobel di bridge mencegah kirim dua kali.
+        var percobaan = 0
+        fun coba() {
+            if (sendCurrent !== job) return
+            percobaan++
+            web.evaluateJavascript(js) { raw ->
+                if (raw != "true" && sendCurrent === job &&
+                    percobaan < 12) {
+                    mainHandler.postDelayed({ coba() }, 2_000L)
+                }
             }
         }
+        coba()
     }
 
     private fun finishSendJob(ok: Boolean, reason: String) {

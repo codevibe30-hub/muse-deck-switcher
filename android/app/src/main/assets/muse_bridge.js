@@ -1513,11 +1513,91 @@
   }
 
   // ---- Broadcast: kirim satu pesan ke chat agent akun ini ----
-  // Dipanggil native per akun ON terpilih. Isi composer halaman
-  // (textarea/contenteditable yang tampil), klik tombol kirim,
-  // verifikasi composer kosong / pesan tampil. Token anti-dobel:
-  // token sama tidak pernah dikirim dua kali di halaman ini.
+  // Dipanggil native per akun ON terpilih. Composer dicari dengan
+  // polling sabar (SPA Muse merender belakangan, WebView akun yang
+  // belum dibuka baru dimuat native) dan selector luas: textarea,
+  // input teks, contenteditable bentuk apa pun, role=textbox.
+  // Token anti-dobel: token sama tidak pernah dikirim dua kali.
   window.__museBroadcastTokens = window.__museBroadcastTokens || {};
+
+  function diagnostikComposer() {
+    try {
+      const hitung = (sel) => Array.from(
+        document.querySelectorAll(sel)).filter(isVisible).length;
+      const loginWall = LOGIN_WALL_RE.test(
+        (document.body && document.body.innerText || "").slice(0, 4000));
+      return " [diag: " + location.hostname + location.pathname +
+        " judul=\"" + String(document.title || "").slice(0, 60) + "\"" +
+        " ready=" + document.readyState +
+        " viewport=" + window.innerWidth + "x" + window.innerHeight +
+        " textarea=" + hitung("textarea") +
+        " contenteditable=" + hitung("[contenteditable]") +
+        " textbox=" + hitung('[role="textbox"]') +
+        " input=" + hitung("input") +
+        " tombol=" + hitung('button, [role="button"]') +
+        (loginWall ? " loginWall=ya" : "") + "]";
+    } catch (_) { return ""; }
+  }
+
+  function cariComposer() {
+    const kandidat = Array.from(document.querySelectorAll(
+      'textarea, input[type="text"], input:not([type]), ' +
+      '[contenteditable]:not([contenteditable="false"]), ' +
+      '[role="textbox"]'));
+    let terbaik = null;
+    let skorTerbaik = -1;
+    for (const el of kandidat) {
+      if (el.disabled || el.readOnly) continue;
+      if (el.getAttribute && el.getAttribute("aria-hidden") === "true") continue;
+      const r = el.getBoundingClientRect();
+      const st = getComputedStyle(el);
+      if (st.display === "none" || st.visibility === "hidden") continue;
+      const petunjuk = ((el.getAttribute && (
+        el.getAttribute("placeholder") || el.getAttribute("aria-label") ||
+        el.getAttribute("data-placeholder") || "")) || "").toLowerCase();
+      let skor = 0;
+      if (/(pesan|message|chat|tulis|ask|reply|balas|ketik|type)/.test(petunjuk)) skor += 50;
+      if (/(search|cari|email|password|kata sandi|nama|name|kode|code)/.test(petunjuk)) skor -= 60;
+      if (el.tagName === "TEXTAREA") skor += 20;
+      if (el.isContentEditable) skor += 20;
+      if (el.getAttribute && el.getAttribute("role") === "textbox") skor += 15;
+      // Composer chat menempel di bawah dan lebar; kotak pencarian
+      // biasanya di atas dan sempit.
+      if (window.innerHeight > 0) skor += (r.bottom / window.innerHeight) * 30;
+      if (r.width >= 200) skor += 10;
+      if (r.width < 40 || r.height < 12) skor -= 25;
+      if (Number(st.opacity) <= 0.05) skor -= 25;
+      if (skor > skorTerbaik) { skorTerbaik = skor; terbaik = el; }
+    }
+    return skorTerbaik >= 0 ? terbaik : null;
+  }
+
+  function cariTombolKirim(composer) {
+    const kandidat = Array.from(document.querySelectorAll(
+      'button, [role="button"], input[type="submit"]'));
+    let terbaik = null;
+    let skorTerbaik = -1;
+    const rc = composer.getBoundingClientRect();
+    for (const el of kandidat) {
+      if (el.disabled || el.getAttribute("aria-disabled") === "true") continue;
+      if (!isVisible(el)) continue;
+      const label = ((el.getAttribute("aria-label") || "") + " " +
+        (el.getAttribute("title") || "") + " " +
+        (el.getAttribute("data-testid") || "") + " " +
+        (el.innerText || el.value || "")).toLowerCase();
+      let skor = -1;
+      if (/(send|kirim|submit)/.test(label)) skor = 50;
+      else if (el.type === "submit") skor = 30;
+      if (skor < 0) continue;
+      const r = el.getBoundingClientRect();
+      // Tombol kirim menempel di dekat composer (kanan/bawahnya).
+      if (Math.abs(r.bottom - rc.bottom) < 120) skor += 20;
+      if (r.left >= rc.left) skor += 5;
+      if (skor > skorTerbaik) { skorTerbaik = skor; terbaik = el; }
+    }
+    return terbaik;
+  }
+
   window.__museBroadcastSend = function (pesan, token) {
     const lapor = (ok, alasan) => {
       try {
@@ -1528,61 +1608,122 @@
     try {
       if (window.__museBroadcastTokens[token]) {
         lapor(false, "token sama sudah pernah dikirim, dilewati");
-        return;
+        return true;
       }
-      const composer = Array.from(document.querySelectorAll(
-        'textarea, [contenteditable="true"]'))
-        .filter((el) => isVisible(el))
-        .sort((a, b) =>
-          b.getBoundingClientRect().bottom -
-          a.getBoundingClientRect().bottom)[0];
-      if (!composer) { lapor(false, "composer chat tidak ketemu"); return; }
-      composer.focus();
-      if (composer.tagName === "TEXTAREA" || composer.tagName === "INPUT") {
-        const setter = Object.getOwnPropertyDescriptor(
-          Object.getPrototypeOf(composer), "value");
-        if (setter && setter.set) setter.set.call(composer, pesan);
-        else composer.value = pesan;
-        composer.dispatchEvent(new Event("input", { bubbles: true }));
-        composer.dispatchEvent(new Event("change", { bubbles: true }));
-      } else {
-        document.execCommand("selectAll", false, null);
-        document.execCommand("insertText", false, pesan);
-        composer.dispatchEvent(new InputEvent("input",
-          { bubbles: true, inputType: "insertText", data: pesan }));
-      }
-      const isiComposer = () => (composer.value != null
-        ? composer.value : (composer.innerText || "")).trim();
-      setTimeout(() => {
-        if (!isiComposer()) {
-          lapor(false, "composer tidak terisi");
-          return;
-        }
-        const tombol = Array.from(document.querySelectorAll(
-          'button[aria-label*="send" i], button[aria-label*="kirim" i], ' +
-          'button[type="submit"], [role="button"][aria-label*="send" i]'))
-          .filter((el) => isVisible(el) && !el.disabled)[0];
-        if (!tombol) {
-          lapor(false, "tombol kirim tidak ketemu, pesan tertinggal di composer");
-          return;
-        }
-        window.__museBroadcastTokens[token] = Date.now();
-        tombol.click();
-        let cek = 0;
-        const timer = setInterval(() => {
-          cek++;
-          if (!isiComposer()) {
-            clearInterval(timer);
-            lapor(true, "composer kosong sesudah klik kirim");
-          } else if (cek >= 10) {
-            clearInterval(timer);
-            lapor(false, "composer masih berisi sesudah klik kirim");
+      // Polling composer sampai 35 detik: halaman SPA + WebView
+      // tersembunyi yang baru dimuat butuh waktu render.
+      let tunggu = 0;
+      const pollComposer = setInterval(() => {
+        tunggu++;
+        const composer = cariComposer();
+        if (!composer) {
+          if (tunggu >= 70) {
+            clearInterval(pollComposer);
+            lapor(false, "composer chat tidak ketemu sesudah " +
+              "menunggu 35 dtk" + diagnostikComposer());
           }
+          return;
+        }
+        clearInterval(pollComposer);
+        isiDanKirim(composer);
+      }, 500);
+
+      function isiDanKirim(composer) {
+        try {
+          composer.focus();
+          const isiComposer = () => (composer.value != null
+            ? composer.value : (composer.innerText || "")).trim();
+          const isi = () => {
+            if (composer.tagName === "TEXTAREA" ||
+                composer.tagName === "INPUT") {
+              const proto = composer.tagName === "TEXTAREA"
+                ? HTMLTextAreaElement.prototype
+                : HTMLInputElement.prototype;
+              const setter = Object.getOwnPropertyDescriptor(proto, "value");
+              if (setter && setter.set) setter.set.call(composer, pesan);
+              else composer.value = pesan;
+              composer.dispatchEvent(new InputEvent("input",
+                { bubbles: true, inputType: "insertText", data: pesan }));
+              composer.dispatchEvent(new Event("change", { bubbles: true }));
+            } else {
+              document.execCommand("selectAll", false, null);
+              const okInsert = document.execCommand(
+                "insertText", false, pesan);
+              if (!okInsert || !isiComposer()) {
+                composer.textContent = pesan;
+              }
+              composer.dispatchEvent(new InputEvent("input",
+                { bubbles: true, inputType: "insertText", data: pesan }));
+            }
+          };
+          isi();
+          setTimeout(() => {
+            if (!isiComposer()) isi();
+            setTimeout(() => {
+              if (!isiComposer()) {
+                lapor(false, "composer tidak terisi" +
+                  diagnostikComposer());
+                return;
+              }
+              kirim(composer, isiComposer);
+            }, 400);
+          }, 400);
+        } catch (e) {
+          lapor(false, "error isi composer: " +
+            String((e && e.message) || e).slice(0, 80) +
+            diagnostikComposer());
+        }
+      }
+
+      function tekanEnter(composer) {
+        for (const jenis of ["keydown", "keypress", "keyup"]) {
+          composer.dispatchEvent(new KeyboardEvent(jenis, {
+            key: "Enter", code: "Enter", keyCode: 13, which: 13,
+            bubbles: true, cancelable: true }));
+        }
+      }
+
+      function kirim(composer, isiComposer) {
+        // Tombol kirim bisa baru aktif sesudah teks masuk: polling
+        // sebentar, Enter hanya cadangan terakhir.
+        let tungguTombol = 0;
+        const pollTombol = setInterval(() => {
+          tungguTombol++;
+          const tombol = cariTombolKirim(composer);
+          if (!tombol && tungguTombol < 10) return;
+          clearInterval(pollTombol);
+          window.__museBroadcastTokens[token] = Date.now();
+          let cara = "tombol kirim";
+          if (tombol) tombol.click();
+          else { cara = "Enter"; tekanEnter(composer); }
+          let cek = 0;
+          let cobaEnter = false;
+          const timer = setInterval(() => {
+            cek++;
+            if (!isiComposer()) {
+              clearInterval(timer);
+              lapor(true, "composer kosong sesudah " + cara);
+            } else if (cek === 8 && tombol && !cobaEnter) {
+              // Klik tidak mengosongkan composer dalam 4 dtk:
+              // satu kali Enter sebagai cadangan, lalu verifikasi
+              // lagi. Token sudah ditandai, tidak ada kirim dobel
+              // dari jalur lain.
+              cobaEnter = true;
+              cara = "tombol kirim + Enter";
+              tekanEnter(composer);
+            } else if (cek >= 20) {
+              clearInterval(timer);
+              lapor(false, "composer masih berisi sesudah " + cara +
+                diagnostikComposer());
+            }
+          }, 500);
         }, 500);
-      }, 600);
+      }
     } catch (e) {
-      lapor(false, "error: " + String((e && e.message) || e).slice(0, 80));
+      lapor(false, "error: " + String((e && e.message) || e).slice(0, 80) +
+        diagnostikComposer());
     }
+    return true;
   };
 
   // ---- Laporan agent: kirim permintaan, tangkap balasannya ----
@@ -1627,6 +1768,7 @@
           reason: "balasan agent tidak tertangkap dalam 2 menit" });
       }
     }, 500);
+    return true;
   };
 
   setInterval(scanPage, 1600);
