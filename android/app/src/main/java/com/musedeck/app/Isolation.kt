@@ -14,7 +14,13 @@ package com.musedeck.app
  * permissions.query mic/kamera sebagai "prompt" supaya situs mencoba
  * getUserMedia dan dialog native yang memutuskan — bukan "denied"
  * palsu yang membuat situs menyerah sebelum bertanya. RTCPeerConnection
- * tetap diblokir walau mikrofon diizinkan, jadi tidak ada IP leak.
+ * diblokir di semua host KECUALI host Muse sendiri: pratinjau browser
+ * Muse ("Menyiapkan pratinjau browser") streaming lewat WebRTC, dan
+ * blokir total membuatnya macet selamanya di "Menghubungkan..."
+ * (laporan HP 2026-12-24). Di host Muse saat VPN diinginkan, koneksi
+ * dipaksa iceTransportPolicy "relay" supaya kandidat host/srflx (IP
+ * asli) tidak pernah terkumpul; saat VPN mati tidak ada yang perlu
+ * disembunyikan dari rute langsung yang memang dipilih user.
  */
 enum class IsolationMode { AUTO, CUSTOM, SYSTEM }
 
@@ -27,7 +33,9 @@ data class IsolationSettings(
 
 data class EffectiveIsolation(
     val timeZone: String?,
-    val language: String?
+    val language: String?,
+    /** True saat VPN diinginkan: WebRTC host Muse relay-only. */
+    val webrtcRelayOnly: Boolean = false
 )
 
 /** Token negara/kota umum di nama profil / endpoint -> zona IANA + bahasa. */
@@ -93,7 +101,7 @@ fun sanitizeLanguage(value: String, fallback: String = "en-US"): String =
  */
 fun effectiveIsolation(
     settings: IsolationSettings,
-    @Suppress("UNUSED_PARAMETER") vpnDesired: Boolean,
+    vpnDesired: Boolean,
     profileName: String?,
     endpoint: String?
 ): EffectiveIsolation {
@@ -110,7 +118,7 @@ fun effectiveIsolation(
         IsolationMode.CUSTOM -> sanitizeLanguage(settings.langCustom)
         IsolationMode.AUTO -> autoLang
     }
-    return EffectiveIsolation(zone, lang)
+    return EffectiveIsolation(zone, lang, webrtcRelayOnly = vpnDesired)
 }
 
 val COMMON_TIMEZONES = listOf(
@@ -136,8 +144,10 @@ val COMMON_LANGUAGES = listOf(
  * - geolocation selalu error permission-denied; permissions.query untuk
  *   geolocation/notifications -> denied, camera/microphone -> prompt
  *   (keputusan asli di dialog native onPermissionRequest)
- * - RTCPeerConnection diblokir (tidak ada IP lokal/asli lewat WebRTC),
- *   termasuk saat mikrofon diizinkan untuk voice input
+ * - RTCPeerConnection diblokir di host selain Muse (tidak ada IP
+ *   lokal/asli lewat WebRTC), termasuk saat mikrofon diizinkan untuk
+ *   voice input. Host Muse (muse.ai / *.meta.ai) boleh WebRTC
+ *   untuk pratinjau browser; bila VPN diinginkan dipaksa relay-only.
  */
 fun isolationScript(effective: EffectiveIsolation): String {
     val zone = effective.timeZone?.let { "'${sanitizeZone(it)}'" } ?: "null"
@@ -212,9 +222,32 @@ fun isolationScript(effective: EffectiveIsolation): String {
       }
     } catch (e) {}
     try {
-      var BlockedRTC = function () { throw new Error('WebRTC diblokir Muse Deck'); };
-      window.RTCPeerConnection = BlockedRTC;
-      window.webkitRTCPeerConnection = BlockedRTC;
+      var host = (location.hostname || '').toLowerCase();
+      var museHost = host === 'muse.ai' || host.endsWith('.muse.ai') ||
+        host === 'meta.ai' || host.endsWith('.meta.ai');
+      if (!museHost) {
+        var BlockedRTC = function () { throw new Error('WebRTC diblokir Muse Deck'); };
+        window.RTCPeerConnection = BlockedRTC;
+        window.webkitRTCPeerConnection = BlockedRTC;
+      } else if (${effective.webrtcRelayOnly}) {
+        // VPN diinginkan: pratinjau browser Muse tetap jalan lewat
+        // TURN relay saja, kandidat host/srflx (IP asli) tidak dibuat.
+        var OrigRTC = window.RTCPeerConnection;
+        if (typeof OrigRTC === 'function') {
+          var RelayRTC = function (config, constraints) {
+            config = Object.assign({}, config || {});
+            config.iceTransportPolicy = 'relay';
+            return new OrigRTC(config, constraints);
+          };
+          RelayRTC.prototype = OrigRTC.prototype;
+          RelayRTC.generateCertificate = OrigRTC.generateCertificate &&
+            OrigRTC.generateCertificate.bind(OrigRTC);
+          window.RTCPeerConnection = RelayRTC;
+          window.webkitRTCPeerConnection = RelayRTC;
+        }
+      }
+      // Host Muse + VPN mati: WebRTC asli dibiarkan, rute langsung
+      // memang pilihan user dan pratinjau browser membutuhkannya.
     } catch (e) {}
   } catch (e) {}
 })();

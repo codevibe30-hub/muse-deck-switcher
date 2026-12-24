@@ -76,11 +76,27 @@ class IsolationTest {
         assertTrue(script.contains("RTCPeerConnection"))
         assertTrue(script.contains("getTimezoneOffset"))
         // Mic/kamera: prompt (dialog native memutuskan), bukan denied
-        // palsu; geolocation tetap denied; RTC tetap diblokir walau
-        // mikrofon diizinkan (tidak ada IP leak lewat WebRTC).
+        // palsu; geolocation tetap denied; RTC diblokir di host selain
+        // Muse walau mikrofon diizinkan (tidak ada IP leak lewat
+        // WebRTC), tapi host Muse boleh untuk pratinjau browser.
         assertTrue(script.contains("'camera', 'microphone'"))
         assertTrue(script.contains("state: 'prompt'"))
         assertTrue(script.contains("'geolocation', 'notifications'"))
         assertTrue(script.contains("window.RTCPeerConnection = BlockedRTC"))
+        assertTrue(script.contains("host.endsWith('.muse.ai')"))
+        assertTrue(script.contains("host.endsWith('.meta.ai')"))
+        // VPN mati (default): tidak ada pemaksaan relay.
+        assertTrue(script.contains("} else if (false) {"))
+    }
+
+    @Test
+    fun `webrtc host muse relay-only saat vpn diinginkan`() {
+        val eff = effectiveIsolation(IsolationSettings(), true, "SG", null)
+        assertTrue(eff.webrtcRelayOnly)
+        val script = isolationScript(eff)
+        assertTrue(script.contains("} else if (true) {"))
+        assertTrue(script.contains("config.iceTransportPolicy = 'relay'"))
+        val direct = effectiveIsolation(IsolationSettings(), false, "SG", null)
+        assertTrue(!direct.webrtcRelayOnly)
     }
 }
