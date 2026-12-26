@@ -9,7 +9,11 @@ package com.musedeck.app
 data class AutoApproveSettings(
     val enabled: Boolean = false,
     val preferAlways: Boolean = true,
-    val allTools: Boolean = false
+    val allTools: Boolean = false,
+    /** Kosong = semua kategori; terisi = hanya kategori ini. */
+    val categories: Set<String> = emptySet(),
+    /** Kosong = semua slot akun; terisi = hanya slot ini. */
+    val slots: Set<String> = emptySet()
 ) {
     /** Bentuk simpan SharedPreferences; kunci sama seperti Indo. */
     fun toPrefs(): Map<String, Boolean> = mapOf(

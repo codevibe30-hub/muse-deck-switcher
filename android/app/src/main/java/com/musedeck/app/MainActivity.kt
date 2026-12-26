@@ -22,6 +22,11 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.provider.MediaStore
 import android.util.Base64
 import android.provider.Settings
@@ -156,6 +161,18 @@ class MainActivity : AppCompatActivity() {
 
     // Views
     private lateinit var dashboardScroll: ScrollView
+    private lateinit var dashboardRoot: LinearLayout
+    private var dashTab = 0
+    private val dashTabSections = mutableListOf<LinearLayout>()
+    private val dashTabButtons = mutableListOf<Button>()
+    private var summaryContainer: LinearLayout? = null
+    private var monitorSection: LinearLayout? = null
+    private var sesiSection: LinearLayout? = null
+    private var statusFilter = 1 // 0 semua, 1 aktif, 2 nonaktif
+    private var broadcastImageUris: List<Uri> = emptyList()
+    private var broadcastImageLabel: TextView? = null
+    private var skillFileUri: Uri? = null
+    private var skillFileLabel: TextView? = null
     private var dashboardOpen = false
     private var homeButton: Button? = null
     private lateinit var activeAccountLabel: TextView
@@ -257,17 +274,23 @@ class MainActivity : AppCompatActivity() {
         get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
-    // Dark Solid Minimalis (pilihan Baginda Raja 2026-12-22):
-    // hitam/abu gelap solid, tanpa kaca, tanpa gradien. Light ikut
-    // minimal solid terang.
-    private val canvas get() = if (night) Color.parseColor("#0b0b0d") else Color.parseColor("#f5f5f7")
-    private val card get() = if (night) Color.parseColor("#17181c") else Color.parseColor("#ffffff")
-    private val ink get() = if (night) Color.parseColor("#f5f5f7") else Color.parseColor("#1d1d1f")
+    // v1.2.0: layout desain 4 (kartu ringkasan, chip, kartu akun,
+    // menu cepat) di-combine struktur + palet MUSENATIX pilihan
+    // Baginda Raja: hitam pekat, kartu abu gelap lembut, aksen
+    // putih, teks abu lembut, sudut membulat besar, tanpa
+    // glassmorphism, tidak kontras menyakitkan. Light pasangan
+    // ivory lembut tema yang sama.
+    private val canvas get() = if (night) Color.parseColor("#000000") else Color.parseColor("#f7f3ec")
+    private val card get() = if (night) Color.parseColor("#1a1a1a") else Color.parseColor("#fffdf8")
+    private val ink get() = if (night) Color.parseColor("#f5f5f7") else Color.parseColor("#201d18")
     private val inkSecondary
-        get() = if (night) Color.argb(166, 245, 245, 247) else Color.argb(153, 0, 0, 0)
-    private val accent get() = Color.parseColor("#2f7bff")
+        get() = if (night) Color.argb(170, 235, 235, 240) else Color.argb(160, 40, 36, 30)
+    private val accent
+        get() = if (night) Color.parseColor("#f5f5f7") else Color.parseColor("#201d18")
+    private val onAccent
+        get() = if (night) Color.parseColor("#111111") else Color.parseColor("#fffdf8")
     private val hairline
-        get() = if (night) Color.parseColor("#26272d") else Color.parseColor("#e3e3e8")
+        get() = if (night) Color.parseColor("#2b2b2e") else Color.parseColor("#e6ded0")
     private val fillControl get() = Color.argb(31, 120, 120, 128)
     private val success get() = Color.parseColor("#34c759")
     private val danger get() = Color.parseColor("#ff3b30")
@@ -296,25 +319,25 @@ class MainActivity : AppCompatActivity() {
         pekat: Boolean = false
     ): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
-        cornerRadius = dp(minOf(radiusDp, 16)).toFloat()
+        cornerRadius = dp(minOf(radiusDp, 28)).toFloat()
         setColor(
             when {
-                selected && night -> Color.parseColor("#1d2738")
-                selected -> Color.parseColor("#e8f0fe")
-                pekat && night -> Color.parseColor("#1c1d21")
-                pekat -> Color.parseColor("#ffffff")
-                night -> Color.parseColor("#17181c")
-                else -> Color.parseColor("#ffffff")
+                selected && night -> Color.parseColor("#26262a")
+                selected -> Color.parseColor("#efe7d8")
+                pekat && night -> Color.parseColor("#222225")
+                pekat -> Color.parseColor("#fffdf8")
+                night -> Color.parseColor("#1a1a1a")
+                else -> Color.parseColor("#fffdf8")
             }
         )
-        setStroke(dp(1), if (selected) accent else hairline)
+        setStroke(dp(1), hairline)
     }
 
     /** Aksen biru solid untuk aksi utama (Tambah akun, Beranda aktif). */
     private fun glassAccentBg(radiusDp: Int): GradientDrawable =
         GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(minOf(radiusDp, 16)).toFloat()
+            cornerRadius = dp(minOf(radiusDp, 28)).toFloat()
             setColor(accent)
         }
 
@@ -357,6 +380,29 @@ class MainActivity : AppCompatActivity() {
                 null
             }
             callback?.onReceiveValue(uris)
+        }
+
+    // Pilih BANYAK gambar sekaligus untuk Broadcast bulk.
+    private val broadcastImagesLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.OpenMultipleDocuments()
+        ) { uris ->
+            broadcastImageUris = uris
+            updateBroadcastImageLabel()
+        }
+
+    // Pilih paket skill (zip/file) untuk Transfer Skill.
+    private val skillFileLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            skillFileUri = uri
+            skillFileLabel?.text = if (uri == null) {
+                s("Belum ada file skill dipilih.",
+                    "No skill file chosen yet.")
+            } else {
+                s("File skill: ", "Skill file: ") + displayName(uri)
+            }
         }
 
     // Izin notifikasi pembaruan: diminta HANYA saat pengguna
@@ -820,8 +866,8 @@ class MainActivity : AppCompatActivity() {
             this.text = text
             isAllCaps = false
             textSize = 15f
-            setTextColor(accent)
-            background = glassBg(18)
+            setTextColor(ink)
+            background = glassBg(20)
             elevation = dp(2).toFloat()
             setPadding(dp(14), dp(8), dp(14), dp(8))
             minHeight = dp(48)
@@ -1039,7 +1085,7 @@ class MainActivity : AppCompatActivity() {
         // ---- Dashboard Beranda (isi sidebar lama) ----
         val dashboardContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(16))
+            setPadding(dp(18), dp(16), dp(18), dp(24))
             background = dashboardBg()
         }
         val heading = LinearLayout(this).apply {
@@ -1166,14 +1212,17 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
         settingsSection.addView(dashboardSectionTitle("Pengaturan"))
-        settingsSection.addView(autoApproveCard())
         val settingsRows: List<Pair<String, () -> Unit>> = listOf(
             "Privasi" to { privacyDialog() },
             "Tes kebocoran" to { leakTestDialog() },
             "Pembaruan" to { updatesDialog() },
             "Diagnostik" to { diagnosticsDialog() },
             "Unduhan" to { downloadsDialog() },
-            "Notifikasi" to { notificationsDialog() }
+            "Notifikasi" to { notificationsDialog() },
+            "Bank API Key" to { apiKeyBankDialog() },
+            "Proxy manual" to { manualProxyDialog() },
+            "Sync Project" to { syncProjectDialog() },
+            "Muse Talk · Supabase" to { supabaseSettingsDialog() }
         )
         for ((text, action) in settingsRows) {
             settingsSection.addView(dashboardRow(text) { action() })
@@ -1194,7 +1243,7 @@ class MainActivity : AppCompatActivity() {
                 if (dark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO)
         }.apply {
             val active = night == dark
-            setTextColor(if (active) Color.WHITE else inkSecondary)
+            setTextColor(if (active) onAccent else inkSecondary)
             background = if (active) glassAccentBg(18) else glassBg(18)
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
         }
@@ -1209,22 +1258,21 @@ class MainActivity : AppCompatActivity() {
         fun menuCell(text: String, last: Boolean = false, action: () -> Unit) =
             smallButton(text, action).apply {
                 textSize = 13f
-                setTextColor(accent)
-                background = glassBg(18)
-                minHeight = dp(44)
-                setPadding(dp(2), dp(4), dp(2), dp(4))
-                layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f)
+                setTextColor(ink)
+                background = glassBg(20)
+                elevation = dp(2).toFloat()
+                minHeight = dp(52)
+                setPadding(dp(4), dp(6), dp(4), dp(6))
+                layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
                     .apply { if (!last) marginEnd = dp(6) }
             }
         menuGrid.addView(menuCell("Proxy/VPN") {
-            vpnSection.visibility = if (vpnSection.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-            updateManageProfilesLabel()
+            switchDashTab(3); updateManageProfilesLabel()
         })
         menuGrid.addView(menuCell("\u2699 Pengaturan") {
-            settingsSection.visibility = if (settingsSection.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            switchDashTab(3)
         })
         menuGrid.addView(menuCell("Repo/Skill", last = true) { repoDialog() })
-        dashboardContent.addView(menuGrid)
         val menuGrid2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -1232,27 +1280,151 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT)
                 .apply { topMargin = dp(5) }
         }
-        menuGrid2.addView(menuCell("Broadcast") { broadcastDialog() })
+        menuGrid2.addView(menuCell("Sync Project") { syncProjectDialog() })
         menuGrid2.addView(menuCell("Laporan", last = true) {
             reportChannelDialog()
         })
-        dashboardContent.addView(menuGrid2)
-        dashboardContent.addView(themeRow)
-        dashboardContent.addView(vpnSection)
-        dashboardContent.addView(settingsSection)
+
+        // ---- Rakit 4 tab MUSENATIX: Akun | Monitor | Sesi |
+        // Pengaturan. Semua fungsi lama dipetakan, tidak ada
+        // yang hilang: Akun=ringkasan+broadcast/talk+grid akun+
+        // menu cepat, Monitor=ringkasan sesi+aktivitas+auto
+        // approve+notifikasi+log unduhan+detail akun,
+        // Sesi=tab RAM+cookie, Pengaturan=tema+VPN+semua dialog.
+        (heading.parent as? ViewGroup)?.removeView(heading)
+        (accountSection.parent as? ViewGroup)?.removeView(accountSection)
+        val akunTab = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        akunTab.addView(heading)
+        val summary = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        summaryContainer = summary
+        akunTab.addView(summary)
+        val broadcastRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(14) }
+        }
+        broadcastRow.addView(smallButton(
+            "\u25b6  " + s("Broadcast", "Broadcast")) {
+            broadcastDialog()
+        }.apply {
+            textSize = 15f; minHeight = dp(56)
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f)
+                .apply { marginEnd = dp(10) }
+        })
+        broadcastRow.addView(smallButton(
+            "\ud83d\udcac  Muse Talk") {
+            museTalkDialog()
+        }.apply {
+            textSize = 15f; minHeight = dp(56)
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f)
+        })
+        akunTab.addView(broadcastRow)
+        akunTab.addView(label(
+            s("Akun Muse", "Muse accounts"), 20f, bold = true
+        ).apply { setPadding(dp(2), dp(22), dp(2), dp(2)) })
+        akunTab.addView(accountSection)
+        akunTab.addView(label(
+            s("Menu Cepat", "Quick menu"), 17f, bold = true
+        ).apply { setPadding(dp(2), dp(20), dp(2), dp(4)) })
+        akunTab.addView(menuGrid)
+        akunTab.addView(menuGrid2)
+
+        val monitorTab = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        monitorSection = monitorTab
+        val sesiTab = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        sesiSection = sesiTab
+
+        val pengaturanTab = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        pengaturanTab.addView(label(
+            s("Pengaturan", "Settings"), 24f, bold = true
+        ).apply { setPadding(dp(2), dp(6), dp(2), dp(4)) })
+        pengaturanTab.addView(themeRow)
+        vpnSection.visibility = View.VISIBLE
+        pengaturanTab.addView(vpnSection)
+        settingsSection.visibility = View.VISIBLE
+        pengaturanTab.addView(settingsSection)
+        pengaturanTab.addView(dashboardRow("Repo/Skill") { repoDialog() })
+        pengaturanTab.addView(dashboardRow(
+            s("Channel Laporan", "Report channel")) {
+            reportChannelDialog()
+        })
+        pengaturanTab.addView(dashboardRow("Broadcast") {
+            broadcastDialog()
+        })
+
+        dashTabSections.clear()
+        dashTabSections.addAll(
+            listOf(akunTab, monitorTab, sesiTab, pengaturanTab))
+        for (section in dashTabSections) {
+            dashboardContent.addView(section)
+        }
 
         dashboardScroll = ScrollView(this).apply {
             background = dashboardBg()
             isFillViewport = true
-            visibility = View.GONE
             addView(dashboardContent)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
+        // Bottom nav pill MUSENATIX: tab aktif putih, sisanya abu.
+        val pillNav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = glassBg(32, pekat = true)
+            elevation = dp(8).toFloat()
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { setMargins(dp(14), dp(8), dp(14), dp(10)) }
+        }
+        dashTabButtons.clear()
+        val tabLabels = listOf(
+            "\ud83d\udc64\n" + s("Akun", "Accounts"),
+            "\u3030\nMonitor",
+            "\u25a6\n" + s("Sesi", "Sessions"),
+            "\u2699\n" + s("Pengaturan", "Settings")
+        )
+        for ((index, tabLabel) in tabLabels.withIndex()) {
+            val btn = smallButton(tabLabel) { switchDashTab(index) }
+                .apply {
+                    textSize = 12f
+                    minHeight = dp(56)
+                    setPadding(dp(2), dp(6), dp(2), dp(6))
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, dp(56), 1f)
+                        .apply { if (index < 3) marginEnd = dp(6) }
+                }
+            dashTabButtons.add(btn)
+            pillNav.addView(btn)
+        }
+        dashboardRoot = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(canvas)
+            visibility = View.GONE
+            addView(dashboardScroll)
+            addView(pillNav)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             )
         }
         // Dashboard menggantikan area WebView (di atas bar bawah),
         // WebView tidak dibuat ulang jadi sesi/halaman tetap hidup.
-        content.addView(dashboardScroll, content.indexOfChild(bottomBar))
+        content.addView(dashboardRoot, content.indexOfChild(bottomBar))
 
         // Frame luar supaya kartu tour bisa melayang di atas dashboard juga.
         val frame = FrameLayout(this).apply {
@@ -1467,6 +1639,57 @@ class MainActivity : AppCompatActivity() {
             )
         })
         card.addView(sub)
+        // Per kategori + per slot (paritas Pro): kosong = semua.
+        card.addView(label(
+            s(
+                "Batasi per kategori / slot (kosong = semua). " +
+                    "Pembayaran, hapus data, password, dan OTP " +
+                    "TIDAK PERNAH auto-approve.",
+                "Limit by category / slot (empty = all). Payment, " +
+                    "data deletion, password, and OTP are NEVER " +
+                    "auto-approved."),
+            12f, color = inkSecondary
+        ).apply { setPadding(0, dp(12), 0, dp(4)) })
+        for (cat in allCategories()) {
+            val cb = android.widget.CheckBox(this).apply {
+                text = s("Kategori $cat", "Category $cat")
+                setTextColor(ink)
+                isChecked = store.autoApprove.categories
+                    .any { it.equals(cat, true) }
+                setOnCheckedChangeListener { _, checked ->
+                    val cur = store.autoApprove
+                    store.autoApprove = cur.copy(
+                        categories = if (checked) {
+                            cur.categories + cat
+                        } else {
+                            cur.categories.filterNot {
+                                it.equals(cat, true)
+                            }.toSet()
+                        })
+                    pushAutoApproveFlagsToAll()
+                }
+            }
+            card.addView(cb)
+        }
+        for (account in accounts) {
+            val cb = android.widget.CheckBox(this).apply {
+                text = s(
+                    "Slot ${account.name}", "Slot ${account.name}")
+                setTextColor(ink)
+                isChecked = account.id in store.autoApprove.slots
+                setOnCheckedChangeListener { _, checked ->
+                    val cur = store.autoApprove
+                    store.autoApprove = cur.copy(
+                        slots = if (checked) {
+                            cur.slots + account.id
+                        } else {
+                            cur.slots - account.id
+                        })
+                    pushAutoApproveFlagsToAll()
+                }
+            }
+            card.addView(cb)
+        }
         refreshAutoApproveUi()
         return card
     }
@@ -1474,7 +1697,17 @@ class MainActivity : AppCompatActivity() {
     /** Push flag auto-approve ke satu WebView (paritas Indo). */
     private fun pushAutoApproveFlags(web: WebView) {
         try {
-            web.evaluateJavascript(autoApproveFlagsJs(store.autoApprove), null)
+            val settings = store.autoApprove
+            val accountId = webViews.entries
+                .firstOrNull { it.value === web }?.key
+                ?: activeAccountId
+            val account = accounts.firstOrNull { it.id == accountId }
+            val allowed = account != null &&
+                autoApproveAllowedFor(
+                    settings, account.category, account.id)
+            web.evaluateJavascript(
+                autoApproveFlagsJs(
+                    settings.copy(enabled = allowed)), null)
         } catch (e: Exception) { }
     }
 
@@ -1776,7 +2009,7 @@ class MainActivity : AppCompatActivity() {
             )
             blockedOverlay.bringToFront()
         }
-        web.loadUrl(HOME_URL)
+        web.loadUrl(homeUrlFor(id))
         // Batas per akun: lewat ini lanjut akun berikutnya, cache
         // lama akun ini tetap tampil apa adanya.
         mainHandler.postDelayed({ finishBackgroundRefresh(id) }, 25_000L)
@@ -1923,7 +2156,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 blockedOverlay.bringToFront()
             }
-            web.loadUrl(HOME_URL)
+            web.loadUrl(homeUrlFor(id))
             mainHandler.postDelayed({ finishSyncAccount(id) }, 30_000L)
         }
     }
@@ -1952,11 +2185,12 @@ class MainActivity : AppCompatActivity() {
         dashboardScroll.scrollTo(0, 0)
         updateManageProfilesLabel()
         renderAccounts()
+        switchDashTab(dashTab, animate = false)
         dashboardOpen = true
-        dashboardScroll.visibility = View.VISIBLE
+        dashboardRoot.visibility = View.VISIBLE
         if (::webContainer.isInitialized) webContainer.visibility = View.GONE
         homeButton?.apply {
-            setTextColor(Color.WHITE)
+            setTextColor(onAccent)
             background = glassAccentBg(18)
         }
         refreshProfilesInBackground()
@@ -1966,12 +2200,12 @@ class MainActivity : AppCompatActivity() {
     private fun closeDashboard() {
         if (!dashboardOpen) return
         dashboardOpen = false
-        if (::dashboardScroll.isInitialized) {
-            dashboardScroll.visibility = View.GONE
+        if (::dashboardRoot.isInitialized) {
+            dashboardRoot.visibility = View.GONE
         }
         if (::webContainer.isInitialized) webContainer.visibility = View.VISIBLE
         homeButton?.apply {
-            setTextColor(accent)
+            setTextColor(ink)
             background = glassBg(18)
         }
     }
@@ -1986,43 +2220,470 @@ class MainActivity : AppCompatActivity() {
 
     private fun activeWebView(): WebView? = activeAccountId?.let { webViews[it] }
 
+    /** URL awal slot Multi AI akun ini (preset/URL sendiri). */
+    private fun homeUrlFor(accountId: String?): String {
+        val account = accounts.firstOrNull { it.id == accountId }
+            ?: return HOME_URL
+        return AiProviders.targetUrl(account.provider, account.targetUrl)
+    }
+
     /**
      * Daftar akun di dashboard: avatar, nama + status jujur,
      * bar Weekly/Bonus, pin/edit/hapus, lalu tombol
      * + Tambah akun + Impor. Dashboard sendiri yang scroll.
      */
+
+    /** Pindah tab dashboard dengan transisi halus. */
+    private fun switchDashTab(index: Int, animate: Boolean = true) {
+        dashTab = index.coerceIn(0, 3)
+        for ((i, section) in dashTabSections.withIndex()) {
+            section.visibility =
+                if (i == dashTab) View.VISIBLE else View.GONE
+        }
+        for ((i, btn) in dashTabButtons.withIndex()) {
+            val active = i == dashTab
+            btn.background = if (active) glassAccentBg(24) else glassBg(24)
+            btn.setTextColor(if (active) onAccent else inkSecondary)
+            btn.setTypeface(
+                btn.typeface,
+                if (active) Typeface.BOLD else Typeface.NORMAL)
+        }
+        when (dashTab) {
+            0 -> renderSummary()
+            1 -> renderMonitor()
+            2 -> renderSesi()
+        }
+        if (::dashboardScroll.isInitialized) {
+            dashboardScroll.scrollTo(0, 0)
+        }
+        if (animate) {
+            dashTabSections.getOrNull(dashTab)?.apply {
+                alpha = 0f
+                translationY = dp(14).toFloat()
+                animate().alpha(1f).translationY(0f)
+                    .setDuration(220).start()
+            }
+        }
+    }
+
+    /** Kartu Ringkasan Akun MUSENATIX + total Weekly/Bonus desain 4. */
+    private fun renderSummary() {
+        val container = summaryContainer ?: return
+        container.removeAllViews()
+        val on = accounts.count { !it.sleeping }
+        val weeklyValues = accounts.mapNotNull {
+            usageByAccount[it.id]?.optInt("remainingPercent", -1)
+                ?.takeIf { v -> v >= 0 }
+        }
+        val avgWeekly = if (weeklyValues.isEmpty()) null
+            else weeklyValues.average().toInt()
+        val cardView = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = glassBg(28, pekat = true)
+            elevation = dp(4).toFloat()
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(16) }
+        }
+        val ring = label(
+            "$on/${accounts.size}\n" + s("akun", "accounts"),
+            17f, bold = true
+        ).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(7), if (night) Color.parseColor("#3a3a3e")
+                    else hairline)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(96), dp(96))
+        }
+        cardView.addView(ring)
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginStart = dp(20) }
+        }
+        texts.addView(label(
+            s("RINGKASAN AKUN", "ACCOUNT SUMMARY"), 11f, bold = true,
+            color = inkSecondary))
+        texts.addView(label("Muse", 26f, bold = true).apply {
+            setPadding(0, dp(4), 0, dp(2))
+        })
+        texts.addView(label(
+            s("$on akun siap dipakai", "$on accounts ready"),
+            15f, bold = true))
+        texts.addView(label(
+            s(
+                "Sesi tiap akun terpisah dan tersimpan di slotnya sendiri.",
+                "Each account session is separate in its own slot."),
+            13f, color = inkSecondary
+        ).apply { setPadding(0, dp(4), 0, 0) })
+        texts.addView(label(
+            if (avgWeekly == null) s(
+                "Weekly: belum kebaca", "Weekly: not read yet")
+            else s(
+                "Weekly rata-rata sisa $avgWeekly%",
+                "Weekly average $avgWeekly% left"),
+            13f, bold = true
+        ).apply { setPadding(0, dp(10), 0, 0) })
+        cardView.addView(texts)
+        container.addView(cardView)
+    }
+
+    private fun monitorCard(title: String): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = glassBg(26)
+            elevation = dp(3).toFloat()
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(14) }
+            addView(label(title, 17f, bold = true).apply {
+                setPadding(0, 0, 0, dp(8))
+            })
+        }
+
+    /** Tab Monitor MUSENATIX. */
+    private fun renderMonitor() {
+        val container = monitorSection ?: return
+        container.removeAllViews()
+        container.addView(label("MONITOR", 24f, bold = true).apply {
+            setPadding(dp(2), dp(6), dp(2), dp(2))
+        })
+        container.addView(label(
+            s("AKUN TERTAUT DI PERANGKAT INI",
+                "ACCOUNTS LINKED ON THIS DEVICE"),
+            11f, bold = true, color = inkSecondary
+        ).apply { setPadding(dp(2), 0, dp(2), dp(6)) })
+        val on = accounts.count { !it.sleeping }
+        val ringkasan = monitorCard(s("Ringkasan Sesi", "Session summary"))
+        ringkasan.addView(label(
+            s(
+                "Profil: ${accounts.size} akun · Login ON: $on/" +
+                    "${accounts.size} · Tab hangat: ${webViews.size} · " +
+                    "Pernah dibuka: " +
+                    "${accounts.count { it.lastActiveMs > 0 }} akun",
+                "Profiles: ${accounts.size} · ON: $on/" +
+                    "${accounts.size} · Warm tabs: ${webViews.size} · " +
+                    "Opened before: " +
+                    "${accounts.count { it.lastActiveMs > 0 }}"),
+            14f, color = inkSecondary))
+        // Aktivitas 7 hari dari terakhir aktif tiap akun.
+        ringkasan.addView(label(
+            s("Aktivitas Sesi 7 Hari", "7-day session activity"),
+            15f, bold = true
+        ).apply { setPadding(0, dp(16), 0, dp(8)) })
+        val chart = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+        }
+        val dayMs = 24L * 60 * 60 * 1000
+        val todayStart = System.currentTimeMillis() -
+            (System.currentTimeMillis() % dayMs)
+        val dayNames = listOf("Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab")
+        for (back in 6 downTo 0) {
+            val start = todayStart - back * dayMs
+            val count = accounts.count {
+                it.lastActiveMs in start until start + dayMs
+            }
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            col.addView(label(count.toString(), 11f, bold = true).apply {
+                gravity = Gravity.CENTER
+            })
+            col.addView(View(this).apply {
+                background = roundedBg(accent, 6)
+                layoutParams = LinearLayout.LayoutParams(
+                    dp(22), dp(8 + count * 18)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    topMargin = dp(4); bottomMargin = dp(6)
+                }
+            })
+            val cal = java.util.Calendar.getInstance()
+            cal.timeInMillis = start
+            col.addView(label(
+                dayNames[cal.get(java.util.Calendar.DAY_OF_WEEK) - 1],
+                11f, color = inkSecondary
+            ).apply { gravity = Gravity.CENTER })
+            chart.addView(col)
+        }
+        ringkasan.addView(chart)
+        container.addView(ringkasan)
+        container.addView(autoApproveCard())
+        val notifCard = monitorCard(
+            s("Notifikasi pesan akun", "Account message notifications"))
+        val notifSwitch = SwitchCompat(this).apply {
+            text = s(
+                "Suara bawaan HP saat ada pesan baru di akun ON",
+                "Default phone sound for new messages on ON accounts")
+            textSize = 14f
+            setTextColor(ink)
+            minHeight = dp(52)
+            isChecked = store.notifyMessages
+            setOnCheckedChangeListener { _, checked ->
+                store.notifyMessages = checked
+            }
+        }
+        notifCard.addView(notifSwitch)
+        notifCard.addView(dashboardRow(
+            s("Pengaturan notifikasi + tes", "Notification settings + test")
+        ) { notificationsDialog() })
+        container.addView(notifCard)
+        val logCard = monitorCard(s("Log Unduhan", "Download log"))
+        logCard.addView(label(
+            s(
+                "Riwayat unduhan dari semua akun, lengkap dengan sebab gagalnya.",
+                "Download history from all accounts, with failure reasons."),
+            13f, color = inkSecondary))
+        logCard.addView(dashboardRow(
+            s("Buka log unduhan", "Open download log")
+        ) { downloadsDialog() })
+        container.addView(logCard)
+        container.addView(label(
+            s("Detail Akun", "Account details"), 18f, bold = true
+        ).apply { setPadding(dp(2), dp(20), dp(2), dp(4)) })
+        for (account in accounts) {
+            val u = usageByAccount[account.id]
+            val weekly = u?.optInt("remainingPercent", -1)
+                ?.takeIf { it >= 0 }
+            val bonus = u?.optInt("extraRemainingPercent", -1)
+                ?.takeIf { it >= 0 }
+            val detail = monitorCard(account.name)
+            detail.addView(label(
+                (if (account.sleeping) "\ud83d\udd34 OFF" else "\ud83d\udfe2 ON") +
+                    " · " + AiProviders.byId(account.provider).label +
+                    " · " + account.detectedEmail.ifBlank {
+                        account.email.ifBlank {
+                            s("Gmail belum kebaca", "Gmail not read yet")
+                        }
+                    },
+                13f, color = inkSecondary))
+            detail.addView(usageBar("Weekly", weekly))
+            detail.addView(usageBar("Bonus", bonus, bonusBarText(u, bonus)))
+            container.addView(detail)
+        }
+    }
+
+    /** Tab Sesi MUSENATIX: tab RAM + cookie tersimpan. */
+    private fun renderSesi() {
+        val container = sesiSection ?: return
+        container.removeAllViews()
+        container.addView(label(
+            s("SESI", "SESSIONS"), 24f, bold = true
+        ).apply { setPadding(dp(2), dp(6), dp(2), dp(2)) })
+        container.addView(label(
+            s("TAB HANGAT & COOKIE LOGIN", "WARM TABS & LOGIN COOKIES"),
+            11f, bold = true, color = inkSecondary
+        ).apply { setPadding(dp(2), 0, dp(2), dp(6)) })
+        val live = monitorCard(
+            s("Sesi & Memori  ·  LIVE", "Sessions & memory  ·  LIVE"))
+        live.addView(label(
+            s(
+                "Kelola tab aktif di RAM & cookie login. Membebaskan " +
+                    "tab melepas WebView dari RAM tanpa menghapus " +
+                    "cookie login akun.",
+                "Manage active RAM tabs & login cookies. Freeing a " +
+                    "tab releases its WebView without deleting cookies."),
+            13f, color = inkSecondary))
+        container.addView(live)
+        val ram = monitorCard(s("Tab Aktif di RAM", "Active RAM tabs"))
+        ram.addView(label(
+            s("${webViews.size} WebView terbuka",
+                "${webViews.size} WebViews open"),
+            13f, color = inkSecondary))
+        for ((id, _) in webViews) {
+            val account = accounts.firstOrNull { it.id == id }
+            ram.addView(label(
+                "\ud83d\udfe2 " + (account?.name ?: id) +
+                    if (id == activeAccountId) {
+                        s(" · sedang dibuka", " · currently open")
+                    } else s(" · hangat di RAM", " · warm in RAM"),
+                14f
+            ).apply { setPadding(0, dp(8), 0, 0) })
+        }
+        ram.addView(dashboardRow(
+            s("Bebaskan tab selain akun aktif",
+                "Free tabs except the active account")
+        ) {
+            val bebas = webViews.keys.filter { it != activeAccountId }
+            for (id in bebas) {
+                webViews.remove(id)?.let { web ->
+                    (web.parent as? ViewGroup)?.removeView(web)
+                    web.stopLoading()
+                    web.destroy()
+                }
+            }
+            toast(s(
+                "${bebas.size} tab dibebaskan, cookie login tetap tersimpan.",
+                "${bebas.size} tabs freed, login cookies kept."))
+            renderSesi()
+        })
+        container.addView(ram)
+        val cookie = monitorCard(
+            s("Cookie Login Tersimpan", "Saved login cookies"))
+        cookie.addView(label(
+            s("${accounts.size} profil", "${accounts.size} profiles"),
+            13f, color = inkSecondary))
+        for (account in accounts) {
+            cookie.addView(label(
+                "\ud83d\udd12 " + account.name + " · " +
+                    AiProviders.byId(account.provider).label,
+                14f, bold = true
+            ).apply { setPadding(0, dp(10), 0, 0) })
+            cookie.addView(label(
+                if (account.lastActiveMs > 0) s(
+                    "Terakhir dibuka " + relativeTimeShort(
+                        account.lastActiveMs,
+                        System.currentTimeMillis(), uiLang),
+                    "Last opened " + relativeTimeShort(
+                        account.lastActiveMs,
+                        System.currentTimeMillis(), uiLang))
+                else s("Belum pernah dibuka", "Never opened yet"),
+                12f, color = inkSecondary))
+        }
+        container.addView(cookie)
+    }
+
     private fun renderAccounts() {
         if (!::accountArea.isInitialized) return
-        dashboardSubtitle?.text = "${accounts.size} akun wadah terpisah"
+        dashboardSubtitle?.text = s(
+            "${accounts.size} akun wadah terpisah",
+            "${accounts.size} separate account slots")
+        renderSummary()
         accountArea.removeAllViews()
-        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val topRow = LinearLayout(this).apply {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        // Chip status desain 4: Semua | Aktif | Nonaktif | + Tambah
+        val statusRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { topMargin = dp(10); bottomMargin = dp(8) }
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(10); bottomMargin = dp(4) }
         }
-        val add = addAccountButton(); addAccountBtn = add
-        topRow.addView(add)
-        topRow.addView(smallButton("\u2601 Impor") {
-            importLauncher.launch(arrayOf("*/*"))
-        }.apply {
-            textSize = 14f; minHeight = dp(44)
-            background = glassBg(22)
-            layoutParams = LinearLayout.LayoutParams(0, dp(44), 0.8f)
-                .apply { marginStart = dp(10) }
-        })
-        container.addView(topRow)
+        val statusLabels = listOf(
+            s("Semua", "All"), s("Aktif", "Active"),
+            s("Nonaktif", "Inactive"))
+        for ((index, text) in statusLabels.withIndex()) {
+            val btn = smallButton(
+                text + when (index) {
+                    1 -> " \ud83d\udfe2"
+                    2 -> " \ud83d\udd34"
+                    else -> ""
+                }
+            ) {
+                statusFilter = index
+                renderAccounts()
+            }.apply {
+                textSize = 13f; minHeight = dp(44)
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    0, dp(44), 1f).apply { marginEnd = dp(8) }
+            }
+            styleCategoryChip(btn, statusFilter == index)
+            statusRow.addView(btn)
+        }
+        val addChip = smallButton(
+            "+ " + s("Tambah", "Add")) { addAccountDialog() }
+            .apply {
+                textSize = 13f; minHeight = dp(44)
+                setTextColor(onAccent)
+                background = glassAccentBg(20)
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f)
+            }
+        addAccountBtn = addChip
+        statusRow.addView(addChip)
+        container.addView(statusRow)
         container.addView(categoryChipsRow())
         val visible = visibleAccounts()
         if (visible.isEmpty()) {
             container.addView(label(
-                s("Tidak ada akun di kategori ini.",
-                  "No accounts in this category."),
+                s("Tidak ada akun di filter ini.",
+                  "No accounts in this filter."),
                 13f, color = inkSecondary
-            ).apply { setPadding(dp(4), dp(10), dp(4), dp(10)) })
+            ).apply { setPadding(dp(4), dp(14), dp(4), dp(14)) })
         }
-        for (account in visible) container.addView(accountRow(account))
+        // Grid akun 2 kolom MUSENATIX + kartu Tambahkan Akun.
+        val cells = mutableListOf<View>()
+        for (account in visible) cells.add(accountRow(account))
+        cells.add(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = glassBg(24)
+            elevation = dp(3).toFloat()
+            setPadding(dp(14), dp(22), dp(14), dp(22))
+            isClickable = true; isFocusable = true
+            contentDescription = s("Tambahkan akun", "Add account")
+            setOnClickListener { addAccountDialog() }
+            addView(label("+", 30f, bold = true).apply {
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.TRANSPARENT)
+                    setStroke(dp(2), inkSecondary)
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
+            })
+            addView(label(
+                s("Tambahkan Akun", "Add account"), 15f, bold = true
+            ).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(12), 0, 0)
+            })
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        var i = 0
+        while (i < cells.size) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { topMargin = dp(10) }
+            }
+            val first = cells[i]
+            (first.layoutParams as? LinearLayout.LayoutParams)?.apply {
+                width = 0; weight = 1f; marginEnd = dp(10)
+            }
+            row.addView(first)
+            if (i + 1 < cells.size) {
+                val second = cells[i + 1]
+                (second.layoutParams as? LinearLayout.LayoutParams)?.apply {
+                    width = 0; weight = 1f
+                }
+                row.addView(second)
+            } else {
+                row.addView(View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+                })
+            }
+            container.addView(row)
+            i += 2
+        }
+        container.addView(smallButton(
+            "\u2601 " + s("Impor file .conf VPN", "Import VPN .conf file")
+        ) {
+            importLauncher.launch(arrayOf("*/*"))
+        }.apply {
+            textSize = 14f; minHeight = dp(52)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52))
+                .apply { topMargin = dp(14) }
+        })
         accountArea.addView(container)
         updateActiveAccountLabel()
     }
@@ -2250,13 +2911,16 @@ class MainActivity : AppCompatActivity() {
             val idx = order.indexOfFirst { it.equals(cat, ignoreCase = true) }
             return if (idx >= 0) idx else order.size
         }
+        val byStatus = when (statusFilter) {
+            0 -> accounts
+            2 -> accounts.filter { it.sleeping }
+            else -> accounts.filter { !it.sleeping }
+        }
         val filtered = when (val f = categoryFilter) {
-            // Off: hanya akun OFF. Selain itu hanya akun ON,
-            // sesuai kategorinya masing-masing.
-            OFF_FILTER -> accounts.filter { it.sleeping }
-            null -> accounts.filter { !it.sleeping }
-            "" -> accounts.filter { !it.sleeping && it.category.isBlank() }
-            else -> accounts.filter { !it.sleeping &&
+            OFF_FILTER -> byStatus.filter { it.sleeping }
+            null -> byStatus
+            "" -> byStatus.filter { it.category.isBlank() }
+            else -> byStatus.filter {
                 it.category.trim().equals(f, ignoreCase = true) }
         }
         return filtered.sortedWith(
@@ -2272,7 +2936,7 @@ class MainActivity : AppCompatActivity() {
             selected -> glassAccentBg(18)
             else -> glassBg(18)
         }
-        btn.setTextColor(if (selected || highlighted) Color.WHITE else accent)
+        btn.setTextColor(if (selected || highlighted) onAccent else ink)
         btn.scaleX = if (highlighted) 1.12f else 1f
         btn.scaleY = if (highlighted) 1.12f else 1f
     }
@@ -2605,7 +3269,7 @@ class MainActivity : AppCompatActivity() {
             addAccountDialog()
         }
         add.textSize = 14f
-        add.setTextColor(Color.WHITE)
+        add.setTextColor(onAccent)
         add.background = glassAccentBg(22)
         add.minHeight = dp(44)
         add.setPadding(dp(12), dp(4), dp(12), dp(4))
@@ -2622,13 +3286,12 @@ class MainActivity : AppCompatActivity() {
         val bonus = if (u != null && u.has("extraRemainingPercent")) u.optInt("extraRemainingPercent") else null
         val cardView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = glassBg(22, selected = selected)
+            background = glassBg(24, selected = selected)
             elevation = dp(3).toFloat()
-            setPadding(dp(10), dp(8), dp(6), dp(8))
+            setPadding(dp(14), dp(14), dp(10), dp(14))
             isClickable = true; isFocusable = true
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { bottomMargin = dp(6) }
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 if (account.sleeping) {
                     toast(s(
@@ -2777,21 +3440,29 @@ class MainActivity : AppCompatActivity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
         head.addView(main)
-        // Aksi sebaris kepala kartu (padat): pin/edit/hapus TIDAK
+        // Aksi di baris bawah kartu grid: pin/edit/hapus TIDAK
         // pernah pindah akun; hanya badan kartu yang pindah.
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(10) }
+        }
         fun act(text: String, color: Int, desc: String, fn: () -> Unit) =
             smallButton(text, fn).apply {
                 textSize = 15f; setTextColor(color)
                 background = roundedBg(Color.TRANSPARENT, 10)
-                minWidth = dp(40); minimumWidth = dp(40); minHeight = dp(40)
+                minWidth = dp(34); minimumWidth = dp(34); minHeight = dp(38)
                 setPadding(dp(2), dp(2), dp(2), dp(2))
                 contentDescription = desc
-                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(38))
             }
-        head.addView(act("\ud83c\udff7", inkSecondary,
+        actionsRow.addView(act("\ud83c\udff7", inkSecondary,
             s("Kategori ${account.name}", "Category for ${account.name}")
         ) { categoryDialog(account) })
-        head.addView(act("\ud83d\udccc", inkSecondary,
+        actionsRow.addView(act("\ud83d\udccc", inkSecondary,
             if (account.pinned) s("Lepas pin ${account.name}", "Unpin ${account.name}")
             else s("Pin ${account.name} ke atas", "Pin ${account.name} to top")
         ) {
@@ -2803,10 +3474,10 @@ class MainActivity : AppCompatActivity() {
                 else s("Pin ${account.name} dilepas.", "${account.name} unpinned.")
             )
         }.apply { alpha = if (account.pinned) 1f else 0.35f })
-        head.addView(act("\u270e", inkSecondary,
+        actionsRow.addView(act("\u270e", inkSecondary,
             s("Edit ${account.name}", "Edit ${account.name}")
         ) { accountMenuDialog(account) })
-        head.addView(act("\ud83d\uddd1", danger,
+        actionsRow.addView(act("\ud83d\uddd1", danger,
             s("Hapus ${account.name}", "Delete ${account.name}")
         ) {
             AlertDialog.Builder(this)
@@ -2825,7 +3496,7 @@ class MainActivity : AppCompatActivity() {
         val onOffSwitch = SwitchCompat(this).apply {
             text = if (account.sleeping) "OFF" else "ON"
             textSize = 11f
-            setTextColor(if (account.sleeping) inkSecondary else accent)
+            setTextColor(if (account.sleeping) inkSecondary else ink)
             setTypeface(typeface, Typeface.BOLD)
             minHeight = dp(40)
             setPadding(dp(2), 0, dp(2), 0)
@@ -2845,8 +3516,13 @@ class MainActivity : AppCompatActivity() {
         }
         head.addView(onOffSwitch)
         cardView.addView(head)
+        cardView.addView(label(
+            AiProviders.byId(account.provider).label, 11f, bold = true,
+            color = inkSecondary
+        ).apply { setPadding(dp(2), dp(8), 0, 0) })
         cardView.addView(usageBar("Weekly", weekly))
         cardView.addView(usageBar("Bonus", bonus, bonusBarText(u, bonus)))
+        cardView.addView(actionsRow)
         return cardView
     }
 
@@ -2856,7 +3532,11 @@ class MainActivity : AppCompatActivity() {
     private data class SendJob(
         val account: Account, val message: String,
         val token: String, val isReport: Boolean,
-        val manualReport: Boolean = false
+        val manualReport: Boolean = false,
+        /** JSON [{name,type,data(base64)}] gambar bulk, sama
+         *  untuk semua akun tujuan. */
+        val imagesJson: String = "[]",
+        val imageCount: Int = 0
     )
 
     private val sendQueue = ArrayDeque<SendJob>()
@@ -2925,14 +3605,14 @@ class MainActivity : AppCompatActivity() {
                         ViewGroup.LayoutParams.MATCH_PARENT))
                 blockedOverlay.bringToFront()
             }
-            web.loadUrl(HOME_URL)
+            web.loadUrl(homeUrlFor(job.account.id))
             var waited = 0
             val poll = object : Runnable {
                 override fun run() {
                     if (sendCurrent !== job) return
                     waited++
                     val url = web.url.orEmpty()
-                    if (url.contains("muse.ai") && waited >= 2) {
+                    if (url.startsWith("http") && waited >= 2) {
                         injectSend(web, job)
                     } else if (waited >= 40) {
                         finishSendJob(false,
@@ -2945,7 +3625,9 @@ class MainActivity : AppCompatActivity() {
             }
             mainHandler.postDelayed(poll, 1_000L)
         }
-        val timeoutMs = if (job.isReport) 180_000L else 60_000L
+        val timeoutMs = if (job.isReport || job.imageCount > 0) {
+            180_000L
+        } else 60_000L
         val timeout = Runnable {
             if (sendCurrent === job) {
                 finishSendJob(false,
@@ -2962,7 +3644,8 @@ class MainActivity : AppCompatActivity() {
             else "__museBroadcastSend"
         val js = "window.$fn && window.$fn(" +
             JSONObject.quote(job.message) + ", " +
-            JSONObject.quote(job.token) + ")"
+            JSONObject.quote(job.token) + ", " +
+            job.imagesJson + ")"
         // Bridge di-inject di onPageFinished; SPA/WebView tersembunyi
         // yang baru dimuat bisa belum siap. Coba lagi tiap 2 detik
         // sampai fungsi bridge menjawab true (maks ~24 detik);
@@ -3037,7 +3720,61 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Dialog Broadcast: pesan + pilih akun ON tujuan. */
+    private fun displayName(uri: Uri): String {
+        var name = uri.lastPathSegment ?: "file"
+        try {
+            contentResolver.query(
+                uri, arrayOf(OpenableColumns.DISPLAY_NAME),
+                null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    name = cursor.getString(0) ?: name
+                }
+            }
+        } catch (e: Exception) { }
+        return name
+    }
+
+    private fun fileSize(uri: Uri): Long {
+        try {
+            contentResolver.query(
+                uri, arrayOf(OpenableColumns.SIZE),
+                null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) {
+                    return cursor.getLong(0)
+                }
+            }
+        } catch (e: Exception) { }
+        return 0L
+    }
+
+    private fun updateBroadcastImageLabel() {
+        val label = broadcastImageLabel ?: return
+        label.text = if (broadcastImageUris.isEmpty()) {
+            s(
+                "Belum ada gambar. Bisa pilih banyak sekaligus " +
+                    "(maks ${BulkImages.MAX_IMAGES} gambar, " +
+                    "5 MB/gambar, total 15 MB).",
+                "No images yet. Pick many at once " +
+                    "(max ${BulkImages.MAX_IMAGES} images, " +
+                    "5 MB each, 15 MB total).")
+        } else {
+            val totalMb = broadcastImageUris.sumOf { fileSize(it) } /
+                (1024.0 * 1024.0)
+            s(
+                "${broadcastImageUris.size} gambar dipilih " +
+                    "(${String.format("%.1f", totalMb)} MB): " +
+                    broadcastImageUris.joinToString(", ") {
+                        displayName(it)
+                    },
+                "${broadcastImageUris.size} images chosen " +
+                    "(${String.format("%.1f", totalMb)} MB): " +
+                    broadcastImageUris.joinToString(", ") {
+                        displayName(it)
+                    })
+        }
+    }
+
+    /** Dialog Broadcast: pesan + gambar bulk + pilih akun ON. */
     private fun broadcastDialog() {
         val onAccounts = accounts.filter { !it.sleeping }
         if (onAccounts.isEmpty()) {
@@ -3061,6 +3798,31 @@ class MainActivity : AppCompatActivity() {
             minLines = 3
         }
         layout.addView(input)
+        val imageLabel = label("", 12f, color = inkSecondary).apply {
+            setPadding(0, dp(10), 0, dp(6))
+        }
+        broadcastImageLabel = imageLabel
+        layout.addView(imageLabel)
+        updateBroadcastImageLabel()
+        val imageRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        imageRow.addView(smallButton(
+            "\ud83d\uddbc " + s(
+                "Pilih gambar (bulk)", "Pick images (bulk)")
+        ) {
+            broadcastImagesLauncher.launch(arrayOf("image/*"))
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+                .apply { marginEnd = dp(8) }
+        })
+        imageRow.addView(smallButton(s("Hapus gambar", "Clear images")) {
+            broadcastImageUris = emptyList()
+            updateBroadcastImageLabel()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+        })
+        layout.addView(imageRow)
         val checks = mutableListOf<Pair<Account, android.widget.CheckBox>>()
         for (a in accounts) {
             val cb = android.widget.CheckBox(this).apply {
@@ -3081,26 +3843,105 @@ class MainActivity : AppCompatActivity() {
                 val tujuan = checks.filter {
                     it.second.isChecked && !it.first.sleeping
                 }.map { it.first }
-                if (pesan.isBlank() || tujuan.isEmpty()) {
+                val uris = broadcastImageUris
+                if ((pesan.isBlank() && uris.isEmpty()) ||
+                    tujuan.isEmpty()) {
                     toast(s(
-                        "Pesan kosong atau tidak ada akun tujuan.",
-                        "Empty message or no target account."))
+                        "Pesan/gambar kosong atau tidak ada akun tujuan.",
+                        "Empty message/images or no target account."))
                     return@setPositiveButton
                 }
-                val runId = System.currentTimeMillis()
-                val jobs = tujuan.map {
-                    SendJob(it, pesan, "bc-$runId-${it.id}", false)
+                val picked = uris.map {
+                    BulkImages.Picked(
+                        displayName(it),
+                        contentResolver.getType(it) ?: "image/jpeg",
+                        fileSize(it))
+                }
+                when (val check = BulkImages.check(picked)) {
+                    is BulkImages.Check.TooMany -> {
+                        toast(s(
+                            "Maks ${BulkImages.MAX_IMAGES} gambar sekali kirim.",
+                            "Max ${BulkImages.MAX_IMAGES} images per send."))
+                        return@setPositiveButton
+                    }
+                    is BulkImages.Check.TooBigOne -> {
+                        toast(s(
+                            "${check.name} lebih dari 5 MB.",
+                            "${check.name} is over 5 MB."))
+                        return@setPositiveButton
+                    }
+                    is BulkImages.Check.TooBigTotal -> {
+                        toast(s(
+                            "Total gambar lebih dari 15 MB.",
+                            "Images total over 15 MB."))
+                        return@setPositiveButton
+                    }
+                    is BulkImages.Check.NotImage -> {
+                        toast(s(
+                            "${check.name} bukan gambar.",
+                            "${check.name} is not an image."))
+                        return@setPositiveButton
+                    }
+                    BulkImages.Check.Ok -> { }
                 }
                 toast(s(
-                    "Broadcast ke ${jobs.size} akun ON…",
-                    "Broadcasting to ${jobs.size} ON accounts…"))
-                startSendQueue(jobs) { hasil ->
-                    AlertDialog.Builder(this)
-                        .setTitle(s("Hasil broadcast",
-                            "Broadcast result"))
-                        .setMessage(hasil.joinToString("\n"))
-                        .setPositiveButton(s("Tutup", "Close"), null)
-                        .show()
+                    "Menyiapkan ${uris.size} gambar untuk " +
+                        "${tujuan.size} akun…",
+                    "Preparing ${uris.size} images for " +
+                        "${tujuan.size} accounts…"))
+                io.execute {
+                    val arr = org.json.JSONArray()
+                    var gagal: String? = null
+                    for ((index, uri) in uris.withIndex()) {
+                        try {
+                            val bytes = contentResolver
+                                .openInputStream(uri)?.use {
+                                    it.readBytes()
+                                } ?: throw IllegalStateException("kosong")
+                            arr.put(org.json.JSONObject()
+                                .put("name", picked[index].name)
+                                .put("type", picked[index].mime)
+                                .put("data", Base64.encodeToString(
+                                    bytes, Base64.NO_WRAP)))
+                        } catch (e: Exception) {
+                            gagal = picked[index].name
+                            break
+                        }
+                    }
+                    mainHandler.post {
+                        if (gagal != null) {
+                            toast(s(
+                                "Gambar $gagal tidak bisa dibaca, " +
+                                    "broadcast batal.",
+                                "Image $gagal could not be read, " +
+                                    "broadcast cancelled."))
+                            return@post
+                        }
+                        val runId = System.currentTimeMillis()
+                        val imagesJson = arr.toString()
+                        val jobs = BulkImages.plan(tujuan, uris.size)
+                            .map { (account, count) ->
+                                SendJob(
+                                    account, pesan,
+                                    "bc-$runId-${account.id}", false,
+                                    imagesJson = imagesJson,
+                                    imageCount = count)
+                            }
+                        toast(s(
+                            "Broadcast ${uris.size} gambar ke " +
+                                "${jobs.size} akun ON…",
+                            "Broadcasting ${uris.size} images to " +
+                                "${jobs.size} ON accounts…"))
+                        startSendQueue(jobs) { hasil ->
+                            AlertDialog.Builder(this@MainActivity)
+                                .setTitle(s("Hasil broadcast",
+                                    "Broadcast result"))
+                                .setMessage(hasil.joinToString("\n"))
+                                .setPositiveButton(
+                                    s("Tutup", "Close"), null)
+                                .show()
+                        }
+                    }
                 }
             }
             .show()
@@ -3224,6 +4065,822 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    // ---------------- Fitur Pro gratis v1.2.0 ----------------
+
+    private fun loadTeamMessages(): MutableList<TeamMessage> = try {
+        val arr = org.json.JSONArray(store.teamDataJson)
+        MutableList(arr.length()) {
+            TeamMessage.fromJson(arr.getJSONObject(it))
+        }
+    } catch (e: Exception) { mutableListOf() }
+
+    private fun saveTeamMessages(messages: List<TeamMessage>) {
+        val arr = org.json.JSONArray()
+        for (m in messages.takeLast(500)) arr.put(m.toJson())
+        store.teamDataJson = arr.toString()
+    }
+
+    private fun loadDivisions(): MutableList<String> = try {
+        val arr = org.json.JSONArray(store.teamDivisionsJson)
+        MutableList(arr.length()) { arr.optString(it) }
+            .filter { it.isNotBlank() }.toMutableList()
+            .ifEmpty { mutableListOf("Umum") }
+    } catch (e: Exception) { mutableListOf("Umum") }
+
+    private fun mentionText(text: String): CharSequence {
+        val spannable = SpannableString(text)
+        for (range in mentionRanges(text)) {
+            spannable.setSpan(
+                StyleSpan(Typeface.BOLD), range.first, range.last + 1,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            spannable.setSpan(
+                ForegroundColorSpan(
+                    if (night) Color.parseColor("#8ec5ff")
+                    else Color.parseColor("#1a5fb4")),
+                range.first, range.last + 1,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return spannable
+    }
+
+    /**
+     * Muse Talk tim: ruang chat antar Muse per divisi, mention
+     * @nama bold berwarna, polling, approval Setuju/Tolak, Stok
+     * Konten, Transfer/Daftar Skill. Lokal selalu jalan; sinkron
+     * Supabase milik pengguna sendiri bila diatur (pola
+     * fnatyx/musetalk-bridge, tanpa server/kunci bawaan).
+     */
+    private fun museTalkDialog(division: String = "Umum") {
+        val divisions = loadDivisions()
+        val messages = loadTeamMessages()
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(10))
+        }
+        layout.addView(label(
+            if (store.supabaseUrl.isBlank()) s(
+                "Mode lokal di HP ini. Untuk sinkron antar perangkat, " +
+                    "atur Supabase milikmu sendiri di Pengaturan > " +
+                    "Muse Talk · Supabase (Project URL + anon key).",
+                "Local mode on this phone. To sync across devices, " +
+                    "set up your own Supabase in Settings > " +
+                    "Muse Talk · Supabase (Project URL + anon key).")
+            else s(
+                "Supabase terhubung: ${store.supabaseUrl}",
+                "Supabase connected: ${store.supabaseUrl}"),
+            12f, color = inkSecondary))
+        val divRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, dp(6))
+        }
+        for (div in divisions) {
+            val btn = smallButton(div) { museTalkDialog(div) }.apply {
+                textSize = 13f; minHeight = dp(44)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(44))
+                    .apply { marginEnd = dp(8) }
+            }
+            styleCategoryChip(btn, div == division)
+            divRow.addView(btn)
+        }
+        divRow.addView(smallButton("+ " + s("Divisi", "Division")) {
+            val input = EditText(this).apply {
+                hint = s("Nama divisi", "Division name")
+                setSingleLine(true)
+            }
+            AlertDialog.Builder(this)
+                .setTitle(s("Ruangan divisi baru", "New division room"))
+                .setView(input)
+                .setPositiveButton(s("Tambah", "Add")) { _, _ ->
+                    val name = input.text.toString().trim()
+                    if (name.isNotBlank() && name !in divisions) {
+                        divisions.add(name)
+                        store.teamDivisionsJson =
+                            org.json.JSONArray(divisions).toString()
+                    }
+                    museTalkDialog(name.ifBlank { division })
+                }
+                .setNegativeButton(s("Batal", "Cancel"), null)
+                .show()
+        }.apply {
+            textSize = 13f; minHeight = dp(44)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(44))
+        })
+        layout.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(divRow)
+        })
+        val inDivision = messages.filter { it.division == division }
+        if (inDivision.isEmpty()) {
+            layout.addView(label(
+                s("Belum ada pesan di ruangan $division.",
+                    "No messages in $division yet."),
+                13f, color = inkSecondary
+            ).apply { setPadding(0, dp(10), 0, dp(10)) })
+        }
+        for (message in inDivision.takeLast(60)) {
+            val cardView = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = glassBg(20)
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { topMargin = dp(8) }
+            }
+            val kindLabel = when (message.kind) {
+                "poll" -> s("Polling", "Poll")
+                "approval" -> s("Approval izin", "Approval")
+                "skill" -> "Skill"
+                "stock" -> s("Stok Konten", "Content stock")
+                else -> s("Pesan", "Message")
+            }
+            cardView.addView(label(
+                "${message.author} · $kindLabel" +
+                    if (message.status.isNotBlank()) {
+                        " · ${message.status}"
+                    } else "",
+                11f, bold = true, color = inkSecondary))
+            cardView.addView(TextView(this).apply {
+                text = mentionText(message.text)
+                textSize = 15f
+                setTextColor(ink)
+                setPadding(0, dp(4), 0, dp(4))
+            })
+            if (message.kind == "poll" || message.kind == "approval") {
+                for (option in message.options) {
+                    cardView.addView(smallButton(
+                        "$option · ${message.votes[option] ?: 0}"
+                    ) {
+                        val updated = loadTeamMessages().map {
+                            if (it.id == message.id) {
+                                it.copy(votes = it.votes +
+                                    (option to ((it.votes[option] ?: 0) + 1)))
+                            } else it
+                        }
+                        saveTeamMessages(updated)
+                        museTalkDialog(division)
+                    }.apply {
+                        minHeight = dp(48)
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+                            .apply { topMargin = dp(6) }
+                    })
+                }
+            }
+            if (message.kind == "stock") {
+                cardView.addView(smallButton(
+                    s("Maju status: ", "Advance status: ") +
+                        nextStockStatus(message.status)
+                ) {
+                    val updated = loadTeamMessages().map {
+                        if (it.id == message.id) {
+                            it.copy(status = nextStockStatus(it.status))
+                        } else it
+                    }
+                    saveTeamMessages(updated)
+                    museTalkDialog(division)
+                }.apply {
+                    minHeight = dp(48)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+                        .apply { topMargin = dp(6) }
+                })
+            }
+            if (message.kind == "skill") {
+                cardView.addView(smallButton(
+                    s("Unduh / bagikan paket skill",
+                        "Download / share skill package")
+                ) {
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, message.text)
+                    }
+                    startActivity(Intent.createChooser(
+                        share, s("Bagikan skill", "Share skill")))
+                }.apply {
+                    minHeight = dp(48)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+                        .apply { topMargin = dp(6) }
+                })
+            }
+            layout.addView(cardView)
+        }
+        val input = EditText(this).apply {
+            hint = s(
+                "Tulis pesan, sebut @nama…",
+                "Write a message, mention @name…")
+            minLines = 2
+        }
+        layout.addView(input.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(14) }
+        })
+        fun addTeamMessage(kind: String, text: String,
+                           options: List<String> = emptyList(),
+                           status: String = "") {
+            if (text.isBlank()) return
+            val updated = loadTeamMessages()
+            updated.add(TeamMessage(
+                UUID.randomUUID().toString(), division,
+                accounts.firstOrNull { it.id == activeAccountId }
+                    ?.name ?: s("Saya", "Me"),
+                kind, text, options, emptyMap(), status,
+                System.currentTimeMillis()))
+            saveTeamMessages(updated)
+            museTalkDialog(division)
+        }
+        val actions = listOf<Pair<String, () -> Unit>>(
+            s("Kirim pesan", "Send message") to {
+                addTeamMessage("text", input.text.toString().trim())
+            },
+            s("Buat polling", "Create poll") to {
+                addTeamMessage(
+                    "poll", input.text.toString().trim()
+                        .ifBlank { s("Polling", "Poll") },
+                    listOf(s("Ya", "Yes"), s("Tidak", "No")))
+            },
+            s("Minta approval", "Request approval") to {
+                addTeamMessage(
+                    "approval", input.text.toString().trim()
+                        .ifBlank { s("Minta izin", "Approval request") },
+                    listOf(s("Setuju", "Approve"), s("Tolak", "Reject")))
+            },
+            s("Tambah Stok Konten", "Add content stock") to {
+                addTeamMessage(
+                    "stock", input.text.toString().trim()
+                        .ifBlank { s("Konten baru", "New content") },
+                    status = STOCK_STATUSES[0])
+            },
+            s("Transfer Skill", "Transfer skill") to {
+                transferSkillDialog(division)
+            },
+            s("Daftar Skill", "Skill list") to {
+                val skills = loadTeamMessages()
+                    .filter { it.kind == "skill" }
+                AlertDialog.Builder(this)
+                    .setTitle(s("Daftar Skill", "Skill list"))
+                    .setMessage(
+                        if (skills.isEmpty()) s(
+                            "Belum ada skill yang dikirim ke tim.",
+                            "No skills sent to the team yet.")
+                        else skills.joinToString("\n\n") {
+                            "• ${it.text} (${it.division})"
+                        })
+                    .setPositiveButton(s("Tutup", "Close"), null)
+                    .show()
+            },
+            s("Sinkron Supabase", "Sync Supabase") to {
+                syncSupabase(division)
+            }
+        )
+        for ((text, action) in actions) {
+            layout.addView(dashboardRow(text) { action() })
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Muse Talk · $division")
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setPositiveButton(s("Tutup", "Close"), null)
+            .show()
+    }
+
+    private fun transferSkillDialog(division: String) {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(10))
+        }
+        layout.addView(label(
+            s(
+                "Kirim paket skill ke ruangan $division. File dipilih " +
+                    "dari HP, nama + keterangan masuk ruang tim dengan " +
+                    "tombol unduh/bagikan.",
+                "Send a skill package to $division. Pick the file " +
+                    "from your phone; its name + note go to the team " +
+                    "room with a download/share button."),
+            13f, color = inkSecondary))
+        val fileLabel = label(
+            s("Belum ada file skill dipilih.",
+                "No skill file chosen yet."),
+            13f, color = inkSecondary
+        ).apply { setPadding(0, dp(10), 0, dp(6)) }
+        skillFileLabel = fileLabel
+        layout.addView(fileLabel)
+        layout.addView(smallButton(s("Pilih file skill", "Pick skill file")) {
+            skillFileLauncher.launch(arrayOf("*/*"))
+        })
+        val note = EditText(this).apply {
+            hint = s("Keterangan skill…", "Skill note…")
+            minLines = 2
+        }
+        layout.addView(note)
+        AlertDialog.Builder(this)
+            .setTitle(s("Transfer Skill", "Transfer skill"))
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setNegativeButton(s("Batal", "Cancel"), null)
+            .setPositiveButton(s("Kirim ke tim", "Send to team")) { _, _ ->
+                val uri = skillFileUri
+                val text = listOfNotNull(
+                    uri?.let { displayName(it) },
+                    note.text.toString().trim().ifBlank { null },
+                    uri?.toString()
+                ).joinToString("\n")
+                if (text.isBlank()) {
+                    toast(s(
+                        "Pilih file atau tulis keterangan dulu.",
+                        "Pick a file or write a note first."))
+                    return@setPositiveButton
+                }
+                val updated = loadTeamMessages()
+                updated.add(TeamMessage(
+                    UUID.randomUUID().toString(), division,
+                    accounts.firstOrNull { it.id == activeAccountId }
+                        ?.name ?: s("Saya", "Me"),
+                    "skill", text, atMs = System.currentTimeMillis()))
+                saveTeamMessages(updated)
+                skillFileUri = null
+                museTalkDialog(division)
+            }
+            .show()
+    }
+
+    private fun supabaseSettingsDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(10))
+        }
+        layout.addView(label(
+            s(
+                "Pakai proyek Supabase milikmu sendiri (pola " +
+                    "fnatyx/musetalk-bridge): buat tabel app_data " +
+                    "dengan setup.sql repo itu, lalu isi Project URL " +
+                    "+ anon key di sini. Anon key disimpan terenkripsi " +
+                    "di HP ini, tidak pernah ditampilkan utuh. " +
+                    "Jangan pakai service role key.",
+                "Use your own Supabase project (fnatyx/musetalk-bridge " +
+                    "pattern): create the app_data table with that " +
+                    "repo's setup.sql, then enter Project URL + anon " +
+                    "key here. The anon key is stored encrypted on " +
+                    "this phone and never shown in full. Never use " +
+                    "the service role key."),
+            13f, color = inkSecondary))
+        val urlInput = EditText(this).apply {
+            setText(store.supabaseUrl)
+            hint = "https://xxxx.supabase.co"
+            setSingleLine(true)
+        }
+        layout.addView(urlInput)
+        val keyInput = EditText(this).apply {
+            hint = s(
+                "Anon key (tersimpan: " +
+                    (store.loadSecret("__supabase_anon")
+                        ?.let { maskSecret(it) }
+                        ?: s("belum ada", "none yet")) + ")",
+                "Anon key (stored: " +
+                    (store.loadSecret("__supabase_anon")
+                        ?.let { maskSecret(it) } ?: "none yet") + ")")
+            setSingleLine(true)
+        }
+        layout.addView(keyInput)
+        AlertDialog.Builder(this)
+            .setTitle("Muse Talk · Supabase")
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setNegativeButton(s("Batal", "Cancel"), null)
+            .setPositiveButton(s("Simpan", "Save")) { _, _ ->
+                store.supabaseUrl = urlInput.text.toString().trim()
+                    .trimEnd('/')
+                val key = keyInput.text.toString().trim()
+                if (key.isNotBlank()) {
+                    store.saveSecret("__supabase_anon", key)
+                }
+                toast(s(
+                    "Pengaturan Supabase tersimpan.",
+                    "Supabase settings saved."))
+            }
+            .show()
+    }
+
+    /** Sinkron ruang tim ke Supabase pengguna (app_data museBridge). */
+    private fun syncSupabase(division: String) {
+        val base = store.supabaseUrl
+        val anon = store.loadSecret("__supabase_anon")
+        if (base.isBlank() || anon.isNullOrBlank()) {
+            toast(s(
+                "Supabase belum diatur. Buka Pengaturan > " +
+                    "Muse Talk · Supabase dulu.",
+                "Supabase is not set up yet. Open Settings > " +
+                    "Muse Talk · Supabase first."))
+            supabaseSettingsDialog()
+            return
+        }
+        toast(s("Sinkron Supabase…", "Syncing Supabase…"))
+        io.execute {
+            var error: String? = null
+            try {
+                fun request(method: String, path: String,
+                            body: String?): Pair<Int, String> {
+                    val conn = java.net.URL(base + path)
+                        .openConnection() as java.net.HttpURLConnection
+                    conn.requestMethod = method
+                    conn.connectTimeout = 15_000
+                    conn.readTimeout = 15_000
+                    conn.setRequestProperty("apikey", anon)
+                    conn.setRequestProperty(
+                        "Authorization", "Bearer $anon")
+                    conn.setRequestProperty(
+                        "Content-Type", "application/json")
+                    conn.setRequestProperty(
+                        "Prefer", "return=representation")
+                    if (body != null) {
+                        conn.doOutput = true
+                        conn.outputStream.use {
+                            it.write(body.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) {
+                        conn.inputStream
+                    } else conn.errorStream
+                    val text = stream?.bufferedReader()?.readText()
+                        .orEmpty()
+                    conn.disconnect()
+                    return code to text
+                }
+                val (getCode, getBody) = request(
+                    "GET",
+                    "/rest/v1/app_data?key=eq.museBridge&select=value",
+                    null)
+                var remote = emptyList<TeamMessage>()
+                var exists = false
+                if (getCode in 200..299) {
+                    val arr = org.json.JSONArray(getBody)
+                    if (arr.length() > 0) {
+                        exists = true
+                        val doc = org.json.JSONObject(
+                            arr.getJSONObject(0).optString("value", "{}"))
+                        val msgs = doc.optJSONArray("messages")
+                            ?: org.json.JSONArray()
+                        remote = List(msgs.length()) {
+                            TeamMessage.fromJson(msgs.getJSONObject(it))
+                        }
+                    }
+                }
+                val merged = mergeTeamMessages(
+                    loadTeamMessages(), remote)
+                val doc = org.json.JSONObject()
+                    .put("seq", merged.size)
+                    .put("messages", org.json.JSONArray(
+                        merged.map { it.toJson() }))
+                val payload = org.json.JSONObject()
+                    .put("key", "museBridge")
+                    .put("value", doc.toString()).toString()
+                val (writeCode, _) = if (exists) {
+                    request(
+                        "PATCH",
+                        "/rest/v1/app_data?key=eq.museBridge", payload)
+                } else {
+                    request("POST", "/rest/v1/app_data", payload)
+                }
+                if (writeCode !in 200..299) {
+                    error = "HTTP $writeCode"
+                } else {
+                    saveTeamMessages(merged)
+                }
+            } catch (e: Exception) {
+                error = e.message ?: "gagal"
+            }
+            mainHandler.post {
+                if (error == null) {
+                    toast(s(
+                        "Sinkron Supabase beres.",
+                        "Supabase sync done."))
+                    museTalkDialog(division)
+                } else {
+                    toast(s(
+                        "Sinkron Supabase gagal: $error. " +
+                            "Data lokal tetap aman.",
+                        "Supabase sync failed: $error. " +
+                            "Local data is safe."))
+                }
+            }
+        }
+    }
+
+    /** Bank API Key: terenkripsi Keystore, tampil hanya masking. */
+    private fun apiKeyBankDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(10))
+        }
+        layout.addView(label(
+            s(
+                "Kunci disimpan terenkripsi (Android Keystore) hanya " +
+                    "di HP ini. Nilai utuh tidak pernah ditampilkan " +
+                    "atau dicatat log.",
+                "Keys are stored encrypted (Android Keystore) only " +
+                    "on this phone. Full values are never shown " +
+                    "or logged."),
+            13f, color = inkSecondary))
+        val names = store.secretNames()
+            .filter { !it.startsWith("__") }
+        if (names.isEmpty()) {
+            layout.addView(label(
+                s("Belum ada kunci tersimpan.", "No keys stored yet."),
+                13f, color = inkSecondary
+            ).apply { setPadding(0, dp(12), 0, dp(6)) })
+        }
+        for (name in names) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(8), 0, dp(8))
+            }
+            row.addView(label(
+                "$name · " + maskSecret(
+                    store.loadSecret(name).orEmpty()),
+                14f, bold = true
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            row.addView(smallButton(s("Salin", "Copy")) {
+                val value = store.loadSecret(name).orEmpty()
+                val clipboard = getSystemService(
+                    android.content.ClipboardManager::class.java)
+                clipboard?.setPrimaryClip(
+                    android.content.ClipData.newPlainText(name, value))
+                toast(s(
+                    "Kunci $name disalin (tidak ditampilkan).",
+                    "Key $name copied (not shown)."))
+            })
+            row.addView(smallButton(s("Hapus", "Delete")) {
+                store.deleteSecret(name)
+                apiKeyBankDialog()
+            })
+            layout.addView(row)
+        }
+        val nameInput = EditText(this).apply {
+            hint = s("Nama kunci, mis. OpenAI", "Key name, e.g. OpenAI")
+            setSingleLine(true)
+        }
+        layout.addView(nameInput.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(14) }
+        })
+        val valueInput = EditText(this).apply {
+            hint = s("Nilai kunci API", "API key value")
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+        }
+        layout.addView(valueInput)
+        AlertDialog.Builder(this)
+            .setTitle("Bank API Key")
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setNegativeButton(s("Tutup", "Close"), null)
+            .setPositiveButton(s("Simpan kunci", "Save key")) { _, _ ->
+                val name = nameInput.text.toString().trim()
+                val value = valueInput.text.toString().trim()
+                if (name.isBlank() || value.isBlank()) {
+                    toast(s(
+                        "Nama dan nilai kunci wajib diisi.",
+                        "Key name and value are required."))
+                    return@setPositiveButton
+                }
+                store.saveSecret(name, value)
+                toast(s(
+                    "Kunci $name tersimpan terenkripsi.",
+                    "Key $name stored encrypted."))
+                apiKeyBankDialog()
+            }
+            .show()
+    }
+
+    /** Proxy manual global/per akun (WebView ProxyController). */
+    private fun manualProxyDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(10))
+        }
+        layout.addView(label(
+            s(
+                "Format host:port atau socks5://host:port. Proxy akun " +
+                    "aktif menang atas proxy global. Bila VPN WireGuard " +
+                    "nyala, jalur VPN yang berlaku dan proxy manual " +
+                    "tidak dipakai (fail-closed tidak dilemahkan). " +
+                    "Android WebView menerapkan proxy ke semua tab, " +
+                    "jadi proxy per akun berlaku saat akun itu aktif.",
+                "Format host:port or socks5://host:port. The active " +
+                    "account proxy wins over the global one. While the " +
+                    "WireGuard VPN is on, the VPN route applies and " +
+                    "the manual proxy is not used (fail-closed stays). " +
+                    "Android WebView applies a proxy to all tabs, so " +
+                    "a per-account proxy applies while it is active."),
+            13f, color = inkSecondary))
+        val globalInput = EditText(this).apply {
+            setText(store.manualProxyGlobal)
+            hint = s("Proxy global (kosong = mati)",
+                "Global proxy (empty = off)")
+            setSingleLine(true)
+        }
+        layout.addView(globalInput.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(12) }
+        })
+        val perAccountInputs = mutableListOf<Pair<Account, EditText>>()
+        for (account in accounts) {
+            val input = EditText(this).apply {
+                setText(store.manualProxyFor(account.id))
+                hint = s(
+                    "Proxy ${account.name} (kosong = ikut global)",
+                    "Proxy for ${account.name} (empty = global)")
+                setSingleLine(true)
+            }
+            perAccountInputs.add(account to input)
+            layout.addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(s("Proxy manual", "Manual proxy"))
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setNegativeButton(s("Batal", "Cancel"), null)
+            .setPositiveButton(s("Simpan", "Save")) { _, _ ->
+                val global = globalInput.text.toString().trim()
+                if (global.isNotBlank() &&
+                    parseManualProxy(global) == null) {
+                    toast(s(
+                        "Proxy global tidak valid, format host:port.",
+                        "Global proxy invalid, use host:port."))
+                    return@setPositiveButton
+                }
+                for ((account, input) in perAccountInputs) {
+                    val value = input.text.toString().trim()
+                    if (value.isNotBlank() &&
+                        parseManualProxy(value) == null) {
+                        toast(s(
+                            "Proxy ${account.name} tidak valid.",
+                            "Proxy for ${account.name} invalid."))
+                        return@setPositiveButton
+                    }
+                }
+                store.manualProxyGlobal = global
+                for ((account, input) in perAccountInputs) {
+                    store.setManualProxyFor(
+                        account.id, input.text.toString().trim())
+                }
+                applyManualProxy()
+                toast(s(
+                    "Proxy manual tersimpan dan diterapkan.",
+                    "Manual proxy saved and applied."))
+            }
+            .show()
+    }
+
+    private fun applyManualProxy() {
+        try {
+            if (!androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.PROXY_OVERRIDE)) {
+                return
+            }
+            val controller =
+                androidx.webkit.ProxyController.getInstance()
+            val raw = activeAccountId
+                ?.let { store.manualProxyFor(it) }
+                ?.ifBlank { null } ?: store.manualProxyGlobal
+            val proxy = parseManualProxy(raw)
+            if (proxy == null || store.vpnDesiredOn) {
+                controller.clearProxyOverride(
+                    java.util.concurrent.Executors.newSingleThreadExecutor()
+                ) { }
+                return
+            }
+            val config = androidx.webkit.ProxyConfig.Builder()
+                .addProxyRule(proxy.rule())
+                .build()
+            controller.setProxyOverride(
+                config,
+                java.util.concurrent.Executors.newSingleThreadExecutor()
+            ) { }
+        } catch (e: Exception) {
+            AppLog.log("manual_proxy_failed")
+        }
+    }
+
+    /**
+     * Sync Project: ekspor ringkasan/file konteks dari satu akun,
+     * tempel/kirim ke akun lain satu tombol. Batas jujur: yang
+     * pindah teks ringkasan, bukan sesi/memori internal provider.
+     */
+    private fun syncProjectDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(10))
+        }
+        layout.addView(label(
+            s(
+                "Pindahkan konteks proyek antar akun: tulis/tempel " +
+                    "ringkasan proyek, pilih akun tujuan, kirim. " +
+                    "Yang pindah teks ringkasan ini saja, bukan sesi " +
+                    "login atau memori internal provider.",
+                "Move project context between accounts: write/paste " +
+                    "the project summary, pick target accounts, send. " +
+                    "Only this summary text moves, not login sessions " +
+                    "or provider-internal memory."),
+            13f, color = inkSecondary))
+        val titleInput = EditText(this).apply {
+            hint = s("Judul proyek", "Project title")
+            setSingleLine(true)
+        }
+        layout.addView(titleInput.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(12) }
+        })
+        val bodyInput = EditText(this).apply {
+            hint = s(
+                "Ringkasan: tujuan, progres, file penting, " +
+                    "langkah berikutnya…",
+                "Summary: goal, progress, key files, next steps…")
+            minLines = 5
+        }
+        layout.addView(bodyInput)
+        layout.addView(smallButton(
+            s("Ekspor ringkasan (salin)", "Export summary (copy)")
+        ) {
+            val packet = syncProjectPacket(
+                titleInput.text.toString().trim(),
+                bodyInput.text.toString().trim(),
+                accounts.firstOrNull { it.id == activeAccountId }
+                    ?.name ?: "-")
+            val clipboard = getSystemService(
+                android.content.ClipboardManager::class.java)
+            clipboard?.setPrimaryClip(
+                android.content.ClipData.newPlainText(
+                    "sync-project", packet))
+            toast(s(
+                "Ringkasan proyek disalin, siap ditempel di akun lain.",
+                "Project summary copied, ready to paste elsewhere."))
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52))
+                .apply { topMargin = dp(10) }
+        })
+        val checks = mutableListOf<Pair<Account, android.widget.CheckBox>>()
+        for (account in accounts) {
+            val cb = android.widget.CheckBox(this).apply {
+                text = (if (account.sleeping) "🔴 " else "🟢 ") +
+                    account.name +
+                    if (account.sleeping) " (OFF)" else ""
+                isChecked = !account.sleeping &&
+                    account.id != activeAccountId
+                isEnabled = !account.sleeping
+            }
+            checks.add(account to cb)
+            layout.addView(cb)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Sync Project")
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setNegativeButton(s("Batal", "Cancel"), null)
+            .setPositiveButton(
+                s("Kirim ke akun tujuan", "Send to target accounts")
+            ) { _, _ ->
+                val body = bodyInput.text.toString().trim()
+                val targets = checks.filter {
+                    it.second.isChecked && !it.first.sleeping
+                }.map { it.first }
+                if (body.isBlank() || targets.isEmpty()) {
+                    toast(s(
+                        "Ringkasan kosong atau tidak ada akun tujuan ON.",
+                        "Empty summary or no ON target account."))
+                    return@setPositiveButton
+                }
+                val packet = syncProjectPacket(
+                    titleInput.text.toString().trim(), body,
+                    accounts.firstOrNull { it.id == activeAccountId }
+                        ?.name ?: "-")
+                val runId = System.currentTimeMillis()
+                val jobs = targets.map {
+                    SendJob(it, packet, "sync-$runId-${it.id}", false)
+                }
+                startSendQueue(jobs) { hasil ->
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Sync Project")
+                        .setMessage(hasil.joinToString("\n"))
+                        .setPositiveButton(s("Tutup", "Close"), null)
+                        .show()
+                }
+            }
+            .show()
+    }
+
     private fun switchAccount(id: String) {
         // Akun OFF tidak dibuka dari jalur mana pun (kartu, popup,
         // shortcut, notifikasi): nyalakan switch-nya dulu di
@@ -3240,6 +4897,7 @@ class MainActivity : AppCompatActivity() {
         }
         closeDashboard()
         store.setUnreadCount(id, 0)
+        applyManualProxy()
         if (id == activeAccountId) { renderAccounts(); return }
         activeAccountId = id
         store.saveAccounts(accounts)
@@ -3284,7 +4942,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
         blockedOverlay.bringToFront()
-        if (loadHome && !testNoHome && web.url == null) web.loadUrl(HOME_URL)
+        if (loadHome && !testNoHome && web.url == null) web.loadUrl(homeUrlFor(id))
     }
 
     /**
@@ -4442,7 +6100,7 @@ class MainActivity : AppCompatActivity() {
                 textSize = 20f
                 setTypeface(typeface, Typeface.BOLD)
                 val isDefault = uiLang == language
-                setTextColor(if (isDefault) Color.WHITE else ink)
+                setTextColor(if (isDefault) onAccent else ink)
                 background = roundedBg(
                     if (isDefault) accent else card, 18, hairline
                 )
@@ -4648,7 +6306,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { finishTour() }
         }
         val nextButton = smallButton(s("Lanjut", "Next")).apply {
-            setTextColor(Color.WHITE)
+            setTextColor(onAccent)
             background = roundedBg(accent, 14)
             setTypeface(typeface, Typeface.BOLD)
             textSize = 19f
@@ -6129,17 +7787,63 @@ class MainActivity : AppCompatActivity() {
             )
             return
         }
-        nameInputDialog(
-            s("Tambah akun", "Add account"),
-            s("Akun ${accounts.size + 1}", "Account ${accounts.size + 1}"),
-            s("Tambah", "Add")
-        ) { name ->
-            val account = Account(UUID.randomUUID().toString(), name)
-            accounts.add(account)
-            store.saveAccounts(accounts)
-            switchAccount(account.id)
-            renderAccounts()
+        // Slot Multi AI: Muse/Claude/ChatGPT/Gemini/URL sendiri,
+        // tiap slot sesi WebView terpisah (maks 20 per provider).
+        val labels = AiProviders.ALL.map { provider ->
+            val count = accounts.count { it.provider == provider.id }
+            provider.label + "  ($count/" +
+                "${AiProviders.MAX_SLOTS_PER_PROVIDER})"
         }
+        AlertDialog.Builder(this)
+            .setTitle(s("Tambah slot AI", "Add AI slot"))
+            .setItems(labels.toTypedArray()) { _, which ->
+                val provider = AiProviders.ALL[which]
+                val count = accounts.count { it.provider == provider.id }
+                if (count >= AiProviders.MAX_SLOTS_PER_PROVIDER) {
+                    toast(s(
+                        "Slot ${provider.label} sudah 20, batas tercapai.",
+                        "${provider.label} slots already at 20."))
+                    return@setItems
+                }
+                val layout = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(20), dp(8), dp(20), dp(8))
+                }
+                val nameInput = EditText(this).apply {
+                    setText(provider.label + " " + (count + 1))
+                    setSelection(text.length)
+                    hint = s("Nama slot", "Slot name")
+                }
+                layout.addView(nameInput)
+                val urlInput = EditText(this).apply {
+                    hint = s(
+                        "URL target (kosong = ${provider.defaultUrl})",
+                        "Target URL (empty = ${provider.defaultUrl})")
+                    setSingleLine(true)
+                }
+                layout.addView(urlInput)
+                AlertDialog.Builder(this)
+                    .setTitle(s(
+                        "Slot ${provider.label} baru",
+                        "New ${provider.label} slot"))
+                    .setView(layout)
+                    .setPositiveButton(s("Tambah", "Add")) { _, _ ->
+                        val name = nameInput.text.toString().trim()
+                            .ifBlank { provider.label }
+                        val account = Account(
+                            UUID.randomUUID().toString(), name,
+                            provider = provider.id,
+                            targetUrl = urlInput.text.toString().trim())
+                        accounts.add(account)
+                        store.saveAccounts(accounts)
+                        switchAccount(account.id)
+                        renderAccounts()
+                    }
+                    .setNegativeButton(s("Batal", "Cancel"), null)
+                    .show()
+            }
+            .setNegativeButton(s("Batal", "Cancel"), null)
+            .show()
     }
 
     private fun accountMenuDialog(account: Account? = accounts.firstOrNull { it.id == activeAccountId }) {
@@ -6901,7 +8605,7 @@ class MainActivity : AppCompatActivity() {
                         renderState()
                         startMonitor(generation)
                         val web = activeWebView()
-                        if (web?.url == null) web?.loadUrl(HOME_URL) else web.reload()
+                        if (web?.url == null) web?.loadUrl(homeUrlFor(activeAccountId)) else web.reload()
                     } else {
                         val reason = when {
                             lastSeenIp != null && lastSeenIp == lastDirectIp -> s(

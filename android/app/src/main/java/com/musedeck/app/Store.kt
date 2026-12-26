@@ -33,7 +33,11 @@ data class Account(
     var category: String = "",
     /** Gmail/email akun terdeteksi dari halaman Muse akun ON.
      *  Terpisah dari email autofill manual; kosong = belum kebaca. */
-    var detectedEmail: String = ""
+    var detectedEmail: String = "",
+    /** Slot Multi AI: muse/claude/chatgpt/gemini/custom. */
+    var provider: String = "muse",
+    /** URL target slot bila diisi sendiri; kosong = preset provider. */
+    var targetUrl: String = ""
 )
 
 /** Profil VPN: metadata aman untuk UI. Isi .conf tidak ada di sini. */
@@ -75,7 +79,9 @@ class Store(context: Context) {
                     o.optBoolean("sleeping", false),
                     o.optBoolean("pinned", false),
                     o.optString("category", "").trim().take(40),
-                    normalizeEmail(o.optString("detectedEmail", "")) ?: ""
+                    normalizeEmail(o.optString("detectedEmail", "")) ?: "",
+                    o.optString("provider", "muse").ifBlank { "muse" },
+                    o.optString("targetUrl", "")
                 )
             }
         } catch (e: Exception) {
@@ -98,6 +104,8 @@ class Store(context: Context) {
                     .put("pinned", a.pinned)
                     .put("category", a.category)
                     .put("detectedEmail", a.detectedEmail)
+                    .put("provider", a.provider)
+                    .put("targetUrl", a.targetUrl)
             )
         }
         prefs.edit().putString(KEY_ACCOUNTS, arr.toString()).apply()
@@ -179,10 +187,17 @@ class Store(context: Context) {
                         prefs.getBoolean(AutoApproveSettings.KEY_ALL_TOOLS, false)
                     } else null
             )
+        ).copy(
+            categories = prefs.getStringSet(KEY_AA_CATEGORIES, emptySet())
+                ?: emptySet(),
+            slots = prefs.getStringSet(KEY_AA_SLOTS, emptySet())
+                ?: emptySet()
         )
         set(value) {
             val editor = prefs.edit()
             for ((key, flag) in value.toPrefs()) editor.putBoolean(key, flag)
+            editor.putStringSet(KEY_AA_CATEGORIES, value.categories)
+            editor.putStringSet(KEY_AA_SLOTS, value.slots)
             editor.apply()
         }
 
@@ -626,6 +641,81 @@ class Store(context: Context) {
         return generator.generateKey()
     }
 
+    // ---------- Bank API Key + rahasia umum (terenkripsi) ----------
+    // Nilai hanya di file terenkripsi AES-GCM kunci Android
+    // Keystore; SharedPreferences hanya menyimpan NAMA-nya.
+    // Nilai utuh tidak pernah ke UI/log (UI pakai maskSecret).
+    private val secretsDir =
+        File(appContext.filesDir, "secrets").apply { mkdirs() }
+
+    private fun secretFile(name: String): File {
+        val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+        return File(secretsDir, "$safe.enc")
+    }
+
+    fun secretNames(): List<String> =
+        (prefs.getStringSet(KEY_SECRET_NAMES, emptySet()) ?: emptySet())
+            .sorted()
+
+    fun saveSecret(name: String, value: String) {
+        val clean = name.trim().take(80)
+        if (clean.isBlank() || value.isBlank()) return
+        secretFile(clean).writeText(Crypto.encrypt(keystoreKey(), value))
+        val names = secretNames().toMutableSet(); names.add(clean)
+        prefs.edit().putStringSet(KEY_SECRET_NAMES, names).apply()
+    }
+
+    fun loadSecret(name: String): String? = try {
+        val f = secretFile(name)
+        if (f.exists()) Crypto.decrypt(keystoreKey(), f.readText()) else null
+    } catch (e: Exception) { null }
+
+    fun deleteSecret(name: String) {
+        secretFile(name).delete()
+        val names = secretNames().toMutableSet(); names.remove(name)
+        prefs.edit().putStringSet(KEY_SECRET_NAMES, names).apply()
+    }
+
+    // ---------- Muse Talk tim / Stok / Skill (data lokal) ----------
+    var teamDataJson: String
+        get() = prefs.getString(KEY_TEAM_DATA, "[]") ?: "[]"
+        set(value) = prefs.edit().putString(KEY_TEAM_DATA, value).apply()
+
+    var teamDivisionsJson: String
+        get() = prefs.getString(KEY_TEAM_DIVISIONS, "[\"Umum\"]")
+            ?: "[\"Umum\"]"
+        set(value) =
+            prefs.edit().putString(KEY_TEAM_DIVISIONS, value).apply()
+
+    /** Supabase milik pengguna sendiri; anon key terenkripsi. */
+    var supabaseUrl: String
+        get() = prefs.getString(KEY_SUPABASE_URL, "") ?: ""
+        set(value) =
+            prefs.edit().putString(KEY_SUPABASE_URL, value.trim()).apply()
+
+    // ---------- Proxy manual (global + per akun) ----------
+    var manualProxyGlobal: String
+        get() = prefs.getString(KEY_PROXY_GLOBAL, "") ?: ""
+        set(value) =
+            prefs.edit().putString(KEY_PROXY_GLOBAL, value.trim()).apply()
+
+    fun manualProxyFor(accountId: String): String {
+        val raw = prefs.getString(KEY_PROXY_PER_ACCOUNT, null) ?: return ""
+        return try {
+            JSONObject(raw).optString(accountId, "")
+        } catch (e: Exception) { "" }
+    }
+
+    fun setManualProxyFor(accountId: String, value: String) {
+        val raw = prefs.getString(KEY_PROXY_PER_ACCOUNT, null)
+        val obj = try {
+            if (raw != null) JSONObject(raw) else JSONObject()
+        } catch (e: Exception) { JSONObject() }
+        if (value.isBlank()) obj.remove(accountId)
+        else obj.put(accountId, value.trim())
+        prefs.edit().putString(KEY_PROXY_PER_ACCOUNT, obj.toString()).apply()
+    }
+
     companion object {
         // Avatar bridge 128px; batas longgar anti file bengkak.
         private const val MAX_AVATAR_CHARS = 512 * 1024
@@ -656,5 +746,13 @@ class Store(context: Context) {
         private const val KEY_NOTIFY_SOUND = "notifySound"
         private const val KEY_RECENT_DOWNLOADS = "recentDownloads"
         private const val KEY_UNREAD = "unreadCounts"
+        private const val KEY_AA_CATEGORIES = "autoApproveCategories"
+        private const val KEY_AA_SLOTS = "autoApproveSlots"
+        private const val KEY_SECRET_NAMES = "secretNames"
+        private const val KEY_TEAM_DATA = "teamData"
+        private const val KEY_TEAM_DIVISIONS = "teamDivisions"
+        private const val KEY_SUPABASE_URL = "supabaseUrl"
+        private const val KEY_PROXY_GLOBAL = "manualProxyGlobal"
+        private const val KEY_PROXY_PER_ACCOUNT = "manualProxyPerAccount"
     }
 }

@@ -1,7 +1,7 @@
 (function () {
   if (!/^(?:.+\.)?muse\.ai$/i.test(location.hostname)) return;
 
-  const ACCOUNT_SAFETY_RE = /(?:退出登录|注销账号|删除账号|永久删除账号|取消订阅|支付|付款|绑定银行卡|log\s*out|sign\s*out|delete\s*account|deactivate\s*account|cancel\s*subscription|payment|billing|credit\s*card|keluar\s*(?:dari\s*)?akun|hapus\s*akun|nonaktifkan\s*akun|batalkan\s*langganan|pembayaran|kartu\s*kredit)/i;
+  const ACCOUNT_SAFETY_RE = /(?:退出登录|注销账号|删除账号|永久删除账号|取消订阅|支付|付款|绑定银行卡|log\s*out|sign\s*out|delete\s*account|deactivate\s*account|cancel\s*subscription|payment|billing|credit\s*card|keluar\s*(?:dari\s*)?akun|hapus\s*akun|nonaktifkan\s*akun|batalkan\s*langganan|pembayaran|kartu\s*kredit|otp|kode\s*verifikasi|verification\s*code|password|kata\s*sandi|hapus\s*(?:semua\s*)?data|delete\s*(?:all\s*)?data|transfer\s*(?:uang|dana|money)|checkout|bayar\s*sekarang|pay\s*now)/i;
   const BASE_DANGER_RE = /(?:删除|移除|清空|覆盖|格式化|重置|密码|凭证|密钥|delete|remove|drop|wipe|format|reset|password|credential|secret|token|sudo|rm\s+-rf|hapus|kata\s*sandi|kredensial|rahasia)/i;
   // Kartu persetujuan Muse tampil dalam bahasa halaman akun:
   // Bahasa Indonesia ("Izinkan Muse untuk unggah file ini...?",
@@ -1736,7 +1736,72 @@
     return terbaik;
   }
 
-  window.__museBroadcastSend = function (pesan, token) {
+  // Lampiran gambar bulk: semua gambar dilampirkan ke composer
+  // sebelum kirim, jumlah pratinjau diverifikasi naik sejumlah
+  // gambar. Gagal verifikasi = tidak kirim, lapor jujur.
+  function hitungLampiran() {
+    try {
+      const els = document.querySelectorAll(
+        'img[src^="blob:"], [class*="attachment" i] img, ' +
+        '[data-testid*="attachment" i] img');
+      return Array.from(els).filter(isVisible).length;
+    } catch (_) { return 0; }
+  }
+  function lampirkanGambar(composer, gambar, selesai) {
+    if (!gambar || !gambar.length) { selesai(true, 0); return; }
+    const baseline = hitungLampiran();
+    try {
+      const dt = new DataTransfer();
+      for (const g of gambar) {
+        const bin = atob(g.data || "");
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) {
+          bytes[i] = bin.charCodeAt(i);
+        }
+        dt.items.add(new File([bytes], g.name || "gambar.jpg",
+          { type: g.type || "image/jpeg" }));
+      }
+      const inputs = Array.from(document.querySelectorAll(
+        'input[type="file"]'));
+      const input = inputs.find((el) => {
+        const accept = (el.getAttribute("accept") || "").toLowerCase();
+        return !accept || accept.includes("image") ||
+          accept.includes("*/*");
+      }) || inputs[0];
+      if (input) {
+        try { input.files = dt.files; } catch (_) {}
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      // Jalur cadangan/sekaligus: paste ke composer.
+      try {
+        composer.focus();
+        const paste = new ClipboardEvent("paste", {
+          bubbles: true, cancelable: true
+        });
+        Object.defineProperty(paste, "clipboardData",
+          { value: dt });
+        composer.dispatchEvent(paste);
+      } catch (_) {}
+    } catch (e) {
+      selesai(false, 0);
+      return;
+    }
+    let cek = 0;
+    const timer = setInterval(() => {
+      cek++;
+      const kini = hitungLampiran();
+      if (kini - baseline >= gambar.length) {
+        clearInterval(timer);
+        selesai(true, kini - baseline);
+      } else if (cek >= 40) {
+        clearInterval(timer);
+        selesai(false, Math.max(0, kini - baseline));
+      }
+    }, 500);
+  }
+
+  window.__museBroadcastSend = function (pesan, token, gambar) {
     const lapor = (ok, alasan) => {
       try {
         postBridge({ type: "broadcastResult", token: token,
@@ -1763,10 +1828,18 @@
           return;
         }
         clearInterval(pollComposer);
-        isiDanKirim(composer);
+        lampirkanGambar(composer, gambar, (okLampiran, jumlah) => {
+          if (!okLampiran) {
+            lapor(false, "lampiran gambar tidak terverifikasi (" +
+              jumlah + "/" + ((gambar || []).length) +
+              " pratinjau), tidak dikirim" + diagnostikComposer());
+            return;
+          }
+          isiDanKirim(composer, jumlah);
+        });
       }, 500);
 
-      function isiDanKirim(composer) {
+      function isiDanKirim(composer, jumlahLampiran) {
         try {
           composer.focus();
           const isiComposer = () => (composer.value != null
@@ -1794,16 +1867,16 @@
                 { bubbles: true, inputType: "insertText", data: pesan }));
             }
           };
-          isi();
+          if (pesan) isi();
           setTimeout(() => {
-            if (!isiComposer()) isi();
+            if (pesan && !isiComposer()) isi();
             setTimeout(() => {
-              if (!isiComposer()) {
+              if (pesan && !isiComposer()) {
                 lapor(false, "composer tidak terisi" +
                   diagnostikComposer());
                 return;
               }
-              kirim(composer, isiComposer);
+              kirim(composer, isiComposer, jumlahLampiran);
             }, 400);
           }, 400);
         } catch (e) {
@@ -1821,7 +1894,7 @@
         }
       }
 
-      function kirim(composer, isiComposer) {
+      function kirim(composer, isiComposer, jumlahLampiran) {
         // Tombol kirim bisa baru aktif sesudah teks masuk: polling
         // sebentar, Enter hanya cadangan terakhir.
         let tungguTombol = 0;
@@ -1840,7 +1913,10 @@
             cek++;
             if (!isiComposer()) {
               clearInterval(timer);
-              lapor(true, "composer kosong sesudah " + cara);
+              lapor(true, "composer kosong sesudah " + cara +
+                (jumlahLampiran
+                  ? ", " + jumlahLampiran + " gambar terlampir"
+                  : ""));
             } else if (cek === 8 && tombol && !cobaEnter) {
               // Klik tidak mengosongkan composer dalam 4 dtk:
               // satu kali Enter sebagai cadangan, lalu verifikasi
