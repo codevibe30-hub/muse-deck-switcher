@@ -5505,27 +5505,55 @@ class MainActivity : AppCompatActivity() {
                     previewStuckBanner?.visibility = View.GONE
                     return
                 }
+                // Probe v1.2.2: kenali pill "Memuat tugas browser"
+                // (regresi screenshot 2026-12-26, probe lama tidak
+                // mengenalnya sehingga banner tidak pernah tampil)
+                // dan periksa stream video/canvas benar-benar
+                // tampil. Hasil "loading,stream" masing-masing 0/1.
                 web.evaluateJavascript(
-                    "(function(){try{var t=(document.body&&" +
-                        "document.body.innerText||'').slice(0,6000);" +
-                        "return /menyiapkan pratinjau browser|" +
-                        "menghubungkan\\.\\.\\.|preparing browser preview|" +
-                        "connecting\\.\\.\\.|loading preview|" +
-                        "memuat pratinjau/i.test(t)?'1':'0';}" +
-                        "catch(e){return '0';}})()"
+                    "(function(){try{" +
+                        "var t=(document.body&&" +
+                        "document.body.innerText||'');" +
+                        "var loading=/memuat tugas browser|" +
+                        "loading browser task|" +
+                        "menyiapkan pratinjau browser|" +
+                        "preparing browser preview|" +
+                        "memuat pratinjau|loading preview|" +
+                        "menghubungkan\\.\\.\\.|connecting\\.\\.\\." +
+                        "/i.test(t)?1:0;" +
+                        "var stream=0;" +
+                        "var vs=document.querySelectorAll('video');" +
+                        "for(var i=0;i<vs.length;i++){var v=vs[i];" +
+                        "var r=v.getBoundingClientRect();" +
+                        "if(v.readyState>=2&&v.videoWidth>0&&" +
+                        "r.width>200&&r.height>200){stream=1;break;}}" +
+                        "if(!stream){var cs=document.querySelectorAll" +
+                        "('canvas');" +
+                        "for(var j=0;j<cs.length;j++){var c=cs[j];" +
+                        "var cr=c.getBoundingClientRect();" +
+                        "if(cr.width>200&&cr.height>200&&" +
+                        "c.width>0&&c.height>0){stream=1;break;}}}" +
+                        "return loading+','+stream;" +
+                        "}catch(e){return '0,0';}})()"
                 ) { hasil ->
-                    if (hasil == "\"1\"") {
-                        if (previewLoadingSinceMs == 0L) {
+                    val bersih = hasil?.trim('"') ?: "0,0"
+                    val bagian = bersih.split(",")
+                    val loading = bagian.getOrNull(0) == "1"
+                    val stream = bagian.getOrNull(1) == "1"
+                    when (previewDecision(
+                        loading, stream, previewLoadingSinceMs,
+                        System.currentTimeMillis()
+                    )) {
+                        PreviewAction.HIDE -> {
+                            previewLoadingSinceMs = 0L
+                            previewStuckBanner?.visibility = View.GONE
+                        }
+                        PreviewAction.START_TIMER ->
                             previewLoadingSinceMs =
                                 System.currentTimeMillis()
-                        } else if (System.currentTimeMillis() -
-                            previewLoadingSinceMs > 15_000L
-                        ) {
+                        PreviewAction.WAIT -> Unit
+                        PreviewAction.SHOW_BANNER ->
                             previewStuckBanner?.visibility = View.VISIBLE
-                        }
-                    } else {
-                        previewLoadingSinceMs = 0L
-                        previewStuckBanner?.visibility = View.GONE
                     }
                 }
             }
@@ -5545,7 +5573,8 @@ class MainActivity : AppCompatActivity() {
                 "'button,[role=\"button\"]');" +
                 "for(var i=0;i<bs.length;i++){var tx=(bs[i].innerText||" +
                 "bs[i].getAttribute('aria-label')||'').trim();" +
-                "if(/^(muat ulang|coba lagi|retry|reload|refresh)$/i" +
+                "if(/^(muat ulang( pratinjau| preview)?|coba lagi|" +
+                "retry|reload( preview)?|refresh)$/i" +
                 ".test(tx)){bs[i].click();return 'clicked';}}" +
                 "return 'none';}catch(e){return 'none';}})()"
         ) { hasil ->
