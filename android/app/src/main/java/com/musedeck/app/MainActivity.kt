@@ -3879,10 +3879,6 @@ class MainActivity : AppCompatActivity() {
             if (android.os.Build.VERSION.SDK_INT >= 26) {
                 safeBrowsingEnabled = true
             }
-            if (android.os.Build.VERSION.SDK_INT >= 26) {
-                rendererPriorityPolicy =
-                    WebView.RENDERER_PRIORITY_IMPORTANT
-            }
             // Hilangkan token "; wv" supaya login tidak ditolak sebagai webview.
             userAgentString = userAgentString.replace("; wv", "")
             setSupportZoom(true)
@@ -3893,6 +3889,11 @@ class MainActivity : AppCompatActivity() {
         // layer software membuat frame tidak pernah tampil di
         // sebagian HP (preview terlihat loading terus).
         web.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            web.setRendererPriorityPolicy(
+                WebView.RENDERER_PRIORITY_IMPORTANT, false
+            )
+        }
         if (night && WebViewFeature.isFeatureSupported(
                 WebViewFeature.ALGORITHMIC_DARKENING
             )
