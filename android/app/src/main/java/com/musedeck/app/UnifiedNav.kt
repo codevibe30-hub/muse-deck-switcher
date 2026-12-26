@@ -1,49 +1,39 @@
 package com.musedeck.app
 
 /**
- * Satu-satunya navigation bar bawah (floating pill): memuat SEMUA
- * tombol navigasi dalam satu bar — 4 tab dashboard
- * (Akun|Monitor|Sesi|Pengaturan) + 2 aksi halaman akun
- * (Ganti akun|Muat ulang). Akun dan dashboard itu permukaan
- * yang sama, jadi cukup satu tombol Akun untuk itu — tidak
- * ada tombol/halaman Beranda terpisah yang isinya sama.
- *
- * Label tampil utuh (boleh 2 baris untuk yang dua kata), bobot
- * lebar tombol berlabel panjang sedikit lebih besar supaya semua
- * 7 tombol muat rapi di lebar HP sempit tanpa kepotong.
+ * Navigasi Deck tanpa bar bawah: Monitor/Sesi/Pengaturan
+ * tinggal di Menu Cepat dashboard, sedangkan Dashboard,
+ * Switch, dan Muat ulang adalah gugus floating 3 ikon saja
+ * yang bisa di-drag ke posisi mana pun di layar (posisi
+ * tersimpan). Akun dan dashboard satu permukaan, namanya
+ * Dashboard.
  */
 object UnifiedNav {
 
-    data class Item(
-        val id: String,
-        val labelId: String,
-        val labelEn: String,
-        val weight: Float,
-        /** Indeks tab dashboard, atau -1 untuk tombol aksi. */
-        val tabIndex: Int
+    /** Isi Menu Cepat yang membuka tab dashboard. */
+    val quickMenuTabs: List<Pair<String, Int>> = listOf(
+        "Monitor" to 1,
+        "Sesi" to 2,
+        "Pengaturan" to 3
     )
 
-    val items: List<Item> = listOf(
-        Item("akun", "Akun", "Account", 1.0f, 0),
-        Item("monitor", "Monitor", "Monitor", 1.0f, 1),
-        Item("sesi", "Sesi", "Session", 1.0f, 2),
-        Item("pengaturan", "Pengaturan", "Settings", 1.18f, 3),
-        Item("ganti", "Ganti akun", "Switch", 1.18f, -1),
-        Item("muat", "Muat ulang", "Reload", 1.18f, -1)
+    /** Gugus floating: ikon saja, tanpa label teks. */
+    val floatingActions: List<String> = listOf(
+        "Dashboard", "Switch", "Muat ulang"
     )
 
     /**
-     * Tab yang tampil aktif (pill putih): hanya saat dashboard
-     * terbuka. Di halaman akun (WebView) tidak ada tab aktif —
-     * jujur, bukan tab terakhir yang menyala terus.
+     * Gerakan ini drag (bukan ketuk)? Melewati ambang sentuh
+     * ke arah mana pun; di bawah ambang tetap ketuk biasa
+     * sehingga klik ikon berfungsi.
      */
-    fun activeTabIndex(dashboardOpen: Boolean, dashTab: Int): Int =
-        if (dashboardOpen) dashTab.coerceIn(0, 3) else -1
+    fun isDrag(dx: Float, dy: Float, thresholdPx: Float): Boolean =
+        kotlin.math.hypot(dx, dy) > thresholdPx
 
-    /** Lebar tombol terlebar (dp) pada lebar layar tertentu. */
-    fun widestButtonDp(screenWidthDp: Int, barMarginDp: Int = 10, barPaddingDp: Int = 6): Float {
-        val inner = screenWidthDp - 2 * barMarginDp - 2 * barPaddingDp
-        val totalWeight = items.sumOf { it.weight.toDouble() }.toFloat()
-        return inner * items.maxOf { it.weight } / totalWeight
-    }
+    /** Posisi gugus dijepit tetap di dalam layar. */
+    fun clampPosition(
+        value: Float, parentSize: Int, clusterSize: Int
+    ): Float = value.coerceIn(
+        0f, (parentSize - clusterSize).coerceAtLeast(0).toFloat()
+    )
 }

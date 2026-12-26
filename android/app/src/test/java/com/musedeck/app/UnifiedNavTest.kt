@@ -1,42 +1,43 @@
 package com.musedeck.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UnifiedNavTest {
 
     @Test
-    fun `satu bar memuat semua enam tombol urut tanpa Beranda duplikat`() {
+    fun `monitor sesi pengaturan ada di menu cepat`() {
         assertEquals(
-            listOf(
-                "Akun", "Monitor", "Sesi", "Pengaturan",
-                "Ganti akun", "Muat ulang"
-            ),
-            UnifiedNav.items.map { it.labelId }
-        )
-        assertEquals(6, UnifiedNav.items.size)
-        assertEquals(
-            listOf(0, 1, 2, 3, -1, -1),
-            UnifiedNav.items.map { it.tabIndex }
+            listOf("Monitor" to 1, "Sesi" to 2, "Pengaturan" to 3),
+            UnifiedNav.quickMenuTabs
         )
     }
 
     @Test
-    fun `tab aktif hanya saat dashboard terbuka`() {
-        assertEquals(2, UnifiedNav.activeTabIndex(true, 2))
-        assertEquals(-1, UnifiedNav.activeTabIndex(false, 2))
-        assertEquals(3, UnifiedNav.activeTabIndex(true, 9))
+    fun `gugus floating tiga ikon dashboard switch muat ulang`() {
+        assertEquals(
+            listOf("Dashboard", "Switch", "Muat ulang"),
+            UnifiedNav.floatingActions
+        )
     }
 
     @Test
-    fun `tombol terlebar muat label panjang di HP sempit`() {
-        // Layar 360dp: tombol Pengaturan/Ganti akun/Muat ulang
-        // dapat >= 48dp, cukup label 8,5sp dua baris/utuh.
-        assertTrue(UnifiedNav.widestButtonDp(360) >= 48f)
-        // Layar 320dp pun tombol tersempit masih >= 38dp.
-        val inner320 = 320 - 2 * 10 - 2 * 6
-        val totalWeight = UnifiedNav.items.sumOf { it.weight.toDouble() }
-        assertTrue(inner320 / totalWeight >= 38.0)
+    fun `ketuk kecil bukan drag gerakan besar drag`() {
+        val threshold = 27.5f // 10dp pada density 2,75
+        assertFalse(UnifiedNav.isDrag(3f, 4f, threshold))
+        assertFalse(UnifiedNav.isDrag(0f, 0f, threshold))
+        assertTrue(UnifiedNav.isDrag(40f, 0f, threshold))
+        assertTrue(UnifiedNav.isDrag(0f, -60f, threshold))
+        assertTrue(UnifiedNav.isDrag(25f, 25f, threshold))
+    }
+
+    @Test
+    fun `posisi gugus dijepit di dalam layar`() {
+        assertEquals(0f, UnifiedNav.clampPosition(-50f, 1080, 420))
+        assertEquals(660f, UnifiedNav.clampPosition(900f, 1080, 420))
+        assertEquals(300f, UnifiedNav.clampPosition(300f, 1080, 420))
+        assertEquals(0f, UnifiedNav.clampPosition(100f, 300, 420))
     }
 }

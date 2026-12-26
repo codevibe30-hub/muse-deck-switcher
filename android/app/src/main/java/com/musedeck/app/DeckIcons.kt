@@ -16,7 +16,8 @@ import kotlin.math.sin
 enum class DeckIcon {
     ACCOUNT, MONITOR, SESSION, SETTINGS,
     PLAY, CHAT, SHIELD, CODE, REFRESH, REPORT,
-    MOON, SUN, SWAP, TAG, PIN, PENCIL, TRASH, IMAGE, LOCK, BELL, CHEVRON_UP
+    MOON, SUN, SWAP, TAG, PIN, PENCIL, TRASH, IMAGE, LOCK, BELL,
+    CHEVRON_UP, CHEVRON_DOWN
 }
 
 class DeckIconDrawable(
@@ -196,6 +197,9 @@ class DeckIconDrawable(
             }
             DeckIcon.CHEVRON_UP -> path {
                 moveTo(5f, 15f); lineTo(12f, 8f); lineTo(19f, 15f)
+            }
+            DeckIcon.CHEVRON_DOWN -> path {
+                moveTo(5f, 9f); lineTo(12f, 16f); lineTo(19f, 9f)
             }
             DeckIcon.BELL -> {
                 path {
