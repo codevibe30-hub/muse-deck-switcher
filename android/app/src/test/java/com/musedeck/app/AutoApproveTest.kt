@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class AutoApproveTest {
     @Test
@@ -33,6 +34,28 @@ class AutoApproveTest {
         assertTrue(js.contains("window.__museAutoApproveEnabled = false;"))
         assertTrue(js.contains("window.__museAutoApprovePreferAlways = false;"))
         assertTrue(js.contains("window.__museAutoApproveAllTools = false;"))
+    }
+
+    @Test
+    fun `bridge mengenali kartu persetujuan Bahasa Indonesia`() {
+        // Regresi v1.1.12: kartu unggah file Bahasa Indonesia
+        // ("Izinkan sekali" / "Selalu izinkan unggahan ke situs
+        // ini" / "Tolak") menggantung karena regex bridge hanya
+        // kenal Mandarin/Inggris.
+        val bridge = listOf(
+            File("src/main/assets/muse_bridge.js"),
+            File("android/app/src/main/assets/muse_bridge.js")
+        ).first { it.isFile }.readText()
+        assertTrue(bridge.contains("izinkan\\s*sekali"))
+        assertTrue(bridge.contains("selalu\\s*izinkan"))
+        assertTrue(bridge.contains("butuh\\s*persetujuan"))
+        assertTrue(bridge.contains("DENY_BTN_RE"))
+        assertTrue(bridge.contains("tolak|batal"))
+        // Kartu file: pilihan sekali diutamakan dari "selalu".
+        assertTrue(bridge.contains("isFileCard"))
+        // Tombol di shadow DOM ikut ditelusuri.
+        assertTrue(bridge.contains("collectButtons"))
+        assertTrue(bridge.contains("shadowRoot"))
     }
 
     @Test

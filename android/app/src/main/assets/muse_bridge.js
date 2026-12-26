@@ -1,11 +1,16 @@
 (function () {
   if (!/^(?:.+\.)?muse\.ai$/i.test(location.hostname)) return;
 
-  const ACCOUNT_SAFETY_RE = /(?:退出登录|注销账号|删除账号|永久删除账号|取消订阅|支付|付款|绑定银行卡|log\s*out|sign\s*out|delete\s*account|deactivate\s*account|cancel\s*subscription|payment|billing|credit\s*card)/i;
-  const BASE_DANGER_RE = /(?:删除|移除|清空|覆盖|格式化|重置|密码|凭证|密钥|delete|remove|drop|wipe|format|reset|password|credential|secret|token|sudo|rm\s+-rf)/i;
-  const PROMPT_RE = /(?:允许\s*muse|直接连接|始终允许|总是允许|允许一次|请求权限|需要您的批准|需要你的批准|是否允许|授权访问|确认执行|允许.{0,24}(?:打开|连接|访问|执行|运行|读取|写入|调用|发送|创建|修改|使用)|allow\s*muse|direct\s*connection|always\s*allow|allow\s*once|permission\s*request|approval\s*required|needs\s*your\s*approval|confirm\s*action)/i;
-  const ALWAYS_BTN_RE = /^(?:总是允许此站点|总是允许|始终允许|一律允许|全部允许|always\s*allow(?:\s*this\s*site)?|allow\s*always)$/i;
-  const ONCE_BTN_RE = /^(?:允许一次|允许|批准|同意|确认|继续|allow\s*once|allow|approve|confirm|accept|continue)$/i;
+  const ACCOUNT_SAFETY_RE = /(?:退出登录|注销账号|删除账号|永久删除账号|取消订阅|支付|付款|绑定银行卡|log\s*out|sign\s*out|delete\s*account|deactivate\s*account|cancel\s*subscription|payment|billing|credit\s*card|keluar\s*(?:dari\s*)?akun|hapus\s*akun|nonaktifkan\s*akun|batalkan\s*langganan|pembayaran|kartu\s*kredit)/i;
+  const BASE_DANGER_RE = /(?:删除|移除|清空|覆盖|格式化|重置|密码|凭证|密钥|delete|remove|drop|wipe|format|reset|password|credential|secret|token|sudo|rm\s+-rf|hapus|kata\s*sandi|kredensial|rahasia)/i;
+  // Kartu persetujuan Muse tampil dalam bahasa halaman akun:
+  // Bahasa Indonesia ("Izinkan Muse untuk unggah file ini...?",
+  // tombol "Izinkan sekali" / "Selalu izinkan unggahan ke situs
+  // ini" / "Tolak") wajib dikenali, bukan cuma Mandarin/Inggris.
+  const PROMPT_RE = /(?:允许\s*muse|直接连接|始终允许|总是允许|允许一次|请求权限|需要您的批准|需要你的批准|是否允许|授权访问|确认执行|允许.{0,24}(?:打开|连接|访问|执行|运行|读取|写入|调用|发送|创建|修改|使用)|allow\s*muse|direct\s*connection|always\s*allow|allow\s*once|permission\s*request|approval\s*required|needs\s*your\s*approval|confirm\s*action|izinkan\s*muse|izinkan\s*sekali|selalu\s*izinkan|butuh\s*persetujuan|perlu\s*persetujuan|membutuhkan\s*persetujuan|permintaan\s*izin|izinkan.{0,40}(?:mengunggah|unggah|membuka|mengakses|menjalankan|membaca|menulis|mengirim|membuat|mengubah|menggunakan|koneksi))/i;
+  const ALWAYS_BTN_RE = /^(?:总是允许此站点|总是允许|始终允许|一律允许|全部允许|always\s*allow(?:\s*this\s*site)?|allow\s*always|always\s*allow\s*(?:uploads?|downloads?)\s*(?:to|on|for)\s*this\s*site|selalu\s*izinkan(?:\s+(?:unggahan|unduhan))?(?:\s+ke\s+situs\s+ini|\s+di\s+situs\s+ini)?)$/i;
+  const ONCE_BTN_RE = /^(?:允许一次|允许|批准|同意|确认|继续|allow\s*once|allow|approve|confirm|accept|continue|izinkan\s*sekali|izinkan|setujui|setuju|konfirmasi|lanjutkan)$/i;
+  const DENY_BTN_RE = /^(?:拒绝|取消|deny|reject|decline|cancel|tolak|batal|batalkan)$/i;
   const LOGIN_WALL_RE = /(?:continue\s*with\s*meta|log\s*in\s*with\s*meta|log\s*in\s*or\s*create\s*an\s*account|mobile\s*number\s*or\s*email|sign\s*in\s*to\s*muse|登录\s*muse|使用\s*meta\s*账号登录)/i;
 
   if (window.__museAndroidBridgeInit) return;
@@ -1031,16 +1036,33 @@
     return "ok";
   };
 
+  // Tombol kartu persetujuan bisa hidup di shadow DOM; querySelector
+  // biasa tidak menembusnya, jadi telusuri shadow root juga.
+  function collectButtons(root, out, depth) {
+    if (!root || depth > 6) return out;
+    try {
+      root.querySelectorAll('button, [role="button"]').forEach((b) => out.push(b));
+      root.querySelectorAll("*").forEach((el) => {
+        if (el.shadowRoot) collectButtons(el.shadowRoot, out, depth + 1);
+      });
+    } catch (_) {}
+    return out;
+  }
+  function buttonText(b) {
+    return ((b && (b.innerText || b.textContent)) || "").trim();
+  }
+
   function findApprovalCandidate() {
-    const btns = Array.from(document.querySelectorAll('button, [role="button"]')).filter(isVisible);
+    const btns = collectButtons(document, [], 0).filter(isVisible);
     const tail = btns.slice(-24);
     const preferAlways = window.__museAutoApprovePreferAlways !== false;
     const allowAll = window.__museAutoApproveAllTools === true;
 
     for (let i = tail.length - 1; i >= 0; i--) {
       const btn = tail[i];
-      const txt = (btn.innerText || btn.textContent || "").trim();
-      if (!txt || txt.length > 36) continue;
+      const txt = buttonText(btn);
+      if (!txt || txt.length > 48) continue;
+      if (DENY_BTN_RE.test(txt)) continue;
       const isAlways = ALWAYS_BTN_RE.test(txt);
       const isOnce = ONCE_BTN_RE.test(txt);
       if (!isAlways && !isOnce) continue;
@@ -1048,24 +1070,34 @@
       let container = btn.parentElement;
       let depth = 0;
       let matchedText = "";
-      while (container && depth < 7) {
-        const cText = (container.innerText || "").trim();
+      while (container && depth < 9) {
+        const cText = (container.innerText || container.textContent || "").trim();
         if (cText.length >= 12 && cText.length <= 4000 && PROMPT_RE.test(cText)) {
           matchedText = cText;
           break;
         }
-        container = container.parentElement;
+        // Naik menembus batas shadow DOM lewat host-nya.
+        container = container.parentElement ||
+          (container.getRootNode && container.getRootNode().host) || null;
         depth++;
       }
       if (!matchedText) continue;
       if (ACCOUNT_SAFETY_RE.test(matchedText)) continue;
       if (!allowAll && BASE_DANGER_RE.test(matchedText)) continue;
 
-      const siblingBtns = Array.from(container.querySelectorAll('button, [role="button"]')).filter(isVisible);
-      const alwaysBtn = siblingBtns.find((b) => ALWAYS_BTN_RE.test((b.innerText || b.textContent || "").trim()));
-      const onceBtn = siblingBtns.find((b) => ONCE_BTN_RE.test((b.innerText || b.textContent || "").trim()));
-      const chosen = preferAlways ? (alwaysBtn || onceBtn || btn) : (onceBtn || alwaysBtn || btn);
-      return { button: chosen, label: (chosen.innerText || chosen.textContent || "").trim() };
+      const siblingBtns = collectButtons(container, [], 0)
+        .filter((b) => isVisible(b) && !DENY_BTN_RE.test(buttonText(b)));
+      const alwaysBtn = siblingBtns.find((b) => ALWAYS_BTN_RE.test(buttonText(b)));
+      const onceBtn = siblingBtns.find((b) => ONCE_BTN_RE.test(buttonText(b)));
+      // Kartu unggah/unduh file browser: pilihan paling sempit
+      // dulu ("Izinkan sekali"), jangan "selalu izinkan ke situs
+      // ini" selama pilihan sekali ada, apa pun sub-toggle-nya.
+      const isFileCard = /(?:unggah|unduh|upload|download)/i.test(matchedText);
+      const chosen = (isFileCard || !preferAlways)
+        ? (onceBtn || alwaysBtn || btn)
+        : (alwaysBtn || onceBtn || btn);
+      if (!chosen || DENY_BTN_RE.test(buttonText(chosen))) continue;
+      return { button: chosen, label: buttonText(chosen) };
     }
     return null;
   }
