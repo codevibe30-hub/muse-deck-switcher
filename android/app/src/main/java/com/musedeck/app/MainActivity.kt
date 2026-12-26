@@ -3514,7 +3514,10 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(40))
         }
-        head.addView(onOffSwitch)
+        actionsRow.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        })
+        actionsRow.addView(onOffSwitch)
         cardView.addView(head)
         cardView.addView(label(
             AiProviders.byId(account.provider).label, 11f, bold = true,
