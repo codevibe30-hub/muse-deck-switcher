@@ -5146,8 +5146,13 @@ class MainActivity : AppCompatActivity() {
             mainHandler.post {
                 if (webViews[accountId] === web) webViews.remove(accountId)
                 if (popupWebView === web) popupWebView = null
-                isolationHandlers.remove(web)?.remove()
-                downloadNameHandlers.remove(web)?.remove()
+                if (WebViewFeature.isFeatureSupported(
+                        WebViewFeature.DOCUMENT_START_SCRIPT
+                    )
+                ) {
+                    isolationHandlers.remove(web)?.remove()
+                    downloadNameHandlers.remove(web)?.remove()
+                }
                 (web.parent as? ViewGroup)?.removeView(web)
                 try { web.destroy() } catch (e: Exception) { }
                 toast(
