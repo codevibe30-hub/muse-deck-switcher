@@ -281,7 +281,7 @@ class MainActivity : AppCompatActivity() {
     // glassmorphism, tidak kontras menyakitkan. Light pasangan
     // ivory lembut tema yang sama.
     private val canvas get() = if (night) Color.parseColor("#000000") else Color.parseColor("#f7f3ec")
-    private val card get() = if (night) Color.parseColor("#1a1a1a") else Color.parseColor("#fffdf8")
+    private val card get() = if (night) Color.parseColor("#141416") else Color.parseColor("#fffdf8")
     private val ink get() = if (night) Color.parseColor("#f5f5f7") else Color.parseColor("#201d18")
     private val inkSecondary
         get() = if (night) Color.argb(170, 235, 235, 240) else Color.argb(160, 40, 36, 30)
@@ -290,7 +290,7 @@ class MainActivity : AppCompatActivity() {
     private val onAccent
         get() = if (night) Color.parseColor("#111111") else Color.parseColor("#fffdf8")
     private val hairline
-        get() = if (night) Color.parseColor("#2b2b2e") else Color.parseColor("#e6ded0")
+        get() = if (night) Color.parseColor("#26262a") else Color.parseColor("#e6ded0")
     private val fillControl get() = Color.argb(31, 120, 120, 128)
     private val success get() = Color.parseColor("#34c759")
     private val danger get() = Color.parseColor("#ff3b30")
@@ -324,9 +324,9 @@ class MainActivity : AppCompatActivity() {
             when {
                 selected && night -> Color.parseColor("#26262a")
                 selected -> Color.parseColor("#efe7d8")
-                pekat && night -> Color.parseColor("#222225")
+                pekat && night -> Color.parseColor("#1b1b1d")
                 pekat -> Color.parseColor("#fffdf8")
-                night -> Color.parseColor("#1a1a1a")
+                night -> Color.parseColor("#141416")
                 else -> Color.parseColor("#fffdf8")
             }
         )
@@ -879,6 +879,17 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { onClick() }
         }
 
+    /** Ikon vektor outline satu gaya (DeckIcons), bukan glyph/emoji. */
+    private fun Button.withDeckIcon(
+        icon: DeckIcon, color: Int, sizeDp: Int = 20, top: Boolean = false
+    ): Button {
+        val d = DeckIconDrawable(icon, color, dp(sizeDp))
+        if (top) setCompoundDrawables(null, d, null, null)
+        else setCompoundDrawables(d, null, null, null)
+        compoundDrawablePadding = dp(if (top) 3 else 8)
+        return this
+    }
+
     /**
      * Layar utama bersih: bar atas tipis (nama akun aktif, status
      * VPN ringkas), WebView memenuhi sisa layar, bar bawah:
@@ -1061,9 +1072,10 @@ class MainActivity : AppCompatActivity() {
         // Area kiri bar bawah: satu tombol Ganti akun, di-tap
         // keluar popup list akun lebar (design sheet Pilih akun).
         val switcherBtn = navButton(
-            s("\u21c4 Ganti akun", "\u21c4 Switch account"),
+            s("Ganti akun", "Switch account"),
             s("Pindah akun", "Switch account"), 1.1f
         ) { showAccountSwitcherPopup() }
+        switcherBtn.withDeckIcon(DeckIcon.SWAP, ink, 18)
         bottomSwitcherButton = switcherBtn
         bottomBar.addView(switcherBtn)
         bottomBar.addView(navButton(s("Muat ulang", "Reload"), s("Muat ulang halaman", "Reload the page"), 1.4f) {
@@ -1136,8 +1148,8 @@ class MainActivity : AppCompatActivity() {
         heading.addView(headingText)
         // Ikon sync di kanan judul: sinkron kuota Weekly/Bonus +
         // foto avatar semua akun sekali ketuk, tetap di dashboard.
-        val syncBtn = smallButton("\u21bb") { startSyncAll() }.apply {
-            textSize = 22f
+        val syncBtn = smallButton("") { startSyncAll() }.apply {
+            withDeckIcon(DeckIcon.REFRESH, ink, 22)
             contentDescription = s(
                 "Sinkronkan kuota dan foto avatar semua akun",
                 "Sync quota and avatar photo for all accounts"
@@ -1247,16 +1259,21 @@ class MainActivity : AppCompatActivity() {
             background = if (active) glassAccentBg(18) else glassBg(18)
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
         }
-        themeRow.addView(themeBtn("\u263e Dark", true))
-        themeRow.addView(themeBtn("\u2600 Light", false))
+        themeRow.addView(themeBtn("Dark", true).apply {
+            withDeckIcon(DeckIcon.MOON, if (night) onAccent else inkSecondary, 17) })
+        themeRow.addView(themeBtn("Light", false).apply {
+            withDeckIcon(DeckIcon.SUN, if (!night) onAccent else inkSecondary, 17) })
         val menuGrid = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 .apply { topMargin = dp(5) }
         }
-        fun menuCell(text: String, last: Boolean = false, action: () -> Unit) =
-            smallButton(text, action).apply {
+        fun menuCell(
+            text: String, icon: DeckIcon, last: Boolean = false,
+            action: () -> Unit
+        ) = smallButton(text, action).apply {
+                withDeckIcon(icon, ink, 18)
                 textSize = 13f
                 setTextColor(ink)
                 background = glassBg(20)
@@ -1266,13 +1283,13 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
                     .apply { if (!last) marginEnd = dp(6) }
             }
-        menuGrid.addView(menuCell("Proxy/VPN") {
+        menuGrid.addView(menuCell("Proxy/VPN", DeckIcon.SHIELD) {
             switchDashTab(3); updateManageProfilesLabel()
         })
-        menuGrid.addView(menuCell("\u2699 Pengaturan") {
+        menuGrid.addView(menuCell("Pengaturan", DeckIcon.SETTINGS) {
             switchDashTab(3)
         })
-        menuGrid.addView(menuCell("Repo/Skill", last = true) { repoDialog() })
+        menuGrid.addView(menuCell("Repo/Skill", DeckIcon.CODE, last = true) { repoDialog() })
         val menuGrid2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -1280,8 +1297,8 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT)
                 .apply { topMargin = dp(5) }
         }
-        menuGrid2.addView(menuCell("Sync Project") { syncProjectDialog() })
-        menuGrid2.addView(menuCell("Laporan", last = true) {
+        menuGrid2.addView(menuCell("Sync Project", DeckIcon.REFRESH) { syncProjectDialog() })
+        menuGrid2.addView(menuCell("Laporan", DeckIcon.REPORT, last = true) {
             reportChannelDialog()
         })
 
@@ -1310,20 +1327,22 @@ class MainActivity : AppCompatActivity() {
                 .apply { topMargin = dp(14) }
         }
         broadcastRow.addView(smallButton(
-            "\u25b6  " + s("Broadcast", "Broadcast")) {
+            s("Broadcast", "Broadcast")) {
             broadcastDialog()
         }.apply {
             textSize = 15f; minHeight = dp(56)
             setTypeface(typeface, Typeface.BOLD)
+            withDeckIcon(DeckIcon.PLAY, ink, 16)
             layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f)
                 .apply { marginEnd = dp(10) }
         })
         broadcastRow.addView(smallButton(
-            "\ud83d\udcac  Muse Talk") {
+            "Muse Talk") {
             museTalkDialog()
         }.apply {
             textSize = 15f; minHeight = dp(56)
             setTypeface(typeface, Typeface.BOLD)
+            withDeckIcon(DeckIcon.LOCK, ink, 16)
             layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f)
         })
         akunTab.addView(broadcastRow)
@@ -1394,19 +1413,22 @@ class MainActivity : AppCompatActivity() {
         }
         dashTabButtons.clear()
         val tabLabels = listOf(
-            "\ud83d\udc64\n" + s("Akun", "Accounts"),
-            "\u3030\nMonitor",
-            "\u25a6\n" + s("Sesi", "Sessions"),
-            "\u2699\n" + s("Pengaturan", "Settings")
+            s("Akun", "Accounts"), "Monitor",
+            s("Sesi", "Sessions"), s("Pengaturan", "Settings")
+        )
+        val tabIcons = listOf(
+            DeckIcon.ACCOUNT, DeckIcon.MONITOR,
+            DeckIcon.SESSION, DeckIcon.SETTINGS
         )
         for ((index, tabLabel) in tabLabels.withIndex()) {
             val btn = smallButton(tabLabel) { switchDashTab(index) }
                 .apply {
                     textSize = 12f
-                    minHeight = dp(56)
+                    withDeckIcon(tabIcons[index], inkSecondary, 23, top = true)
+                    minHeight = dp(60)
                     setPadding(dp(2), dp(6), dp(2), dp(6))
                     layoutParams = LinearLayout.LayoutParams(
-                        0, dp(56), 1f)
+                        0, dp(60), 1f)
                         .apply { if (index < 3) marginEnd = dp(6) }
                 }
             dashTabButtons.add(btn)
@@ -2031,7 +2053,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateSyncButton() {
         val btn = syncButton ?: return
-        btn.text = "\u21bb"
+        btn.text = ""
         btn.isEnabled = true
         btn.alpha = if (syncInProgress) 0.55f else 1f
         if (syncInProgress) {
@@ -2242,8 +2264,11 @@ class MainActivity : AppCompatActivity() {
         }
         for ((i, btn) in dashTabButtons.withIndex()) {
             val active = i == dashTab
-            btn.background = if (active) glassAccentBg(24) else glassBg(24)
+            btn.background = if (active) glassAccentBg(28)
+                else roundedBg(Color.TRANSPARENT, 28)
             btn.setTextColor(if (active) onAccent else inkSecondary)
+            (btn.compoundDrawables[1] as? DeckIconDrawable)?.tintColor =
+                if (active) onAccent else inkSecondary
             btn.setTypeface(
                 btn.typeface,
                 if (active) Typeface.BOLD else Typeface.NORMAL)
@@ -2278,9 +2303,19 @@ class MainActivity : AppCompatActivity() {
         val avgWeekly = if (weeklyValues.isEmpty()) null
             else weeklyValues.average().toInt()
         val cardView = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = glassBg(28, pekat = true)
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                if (night) intArrayOf(
+                    Color.parseColor("#2c2c2f"),
+                    Color.parseColor("#171719"))
+                else intArrayOf(
+                    Color.parseColor("#fffdf8"),
+                    Color.parseColor("#f3ecdf"))
+            ).apply {
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), hairline)
+            }
             elevation = dp(4).toFloat()
             setPadding(dp(20), dp(20), dp(20), dp(20))
             layoutParams = LinearLayout.LayoutParams(
@@ -2293,24 +2328,31 @@ class MainActivity : AppCompatActivity() {
             17f, bold = true
         ).apply {
             gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.TRANSPARENT)
-                setStroke(dp(7), if (night) Color.parseColor("#3a3a3e")
-                    else hairline)
-            }
+            background = DeckRingDrawable(
+                if (accounts.isEmpty()) 0f
+                else on.toFloat() / accounts.size,
+                accent,
+                if (night) Color.parseColor("#333338") else hairline,
+                dp(8).toFloat())
             layoutParams = LinearLayout.LayoutParams(dp(96), dp(96))
         }
-        cardView.addView(ring)
+        cardView.addView(label(
+            s("RINGKASAN AKUN", "ACCOUNT SUMMARY"), 11f, bold = true,
+            color = inkSecondary).apply {
+            letterSpacing = 0.14f
+            setPadding(dp(2), 0, 0, dp(14))
+        })
+        val summaryRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        summaryRow.addView(ring)
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 .apply { marginStart = dp(20) }
         }
-        texts.addView(label(
-            s("RINGKASAN AKUN", "ACCOUNT SUMMARY"), 11f, bold = true,
-            color = inkSecondary))
         texts.addView(label("Muse", 26f, bold = true).apply {
             setPadding(0, dp(4), 0, dp(2))
         })
@@ -2331,7 +2373,8 @@ class MainActivity : AppCompatActivity() {
                 "Weekly average $avgWeekly% left"),
             13f, bold = true
         ).apply { setPadding(0, dp(10), 0, 0) })
-        cardView.addView(texts)
+        summaryRow.addView(texts)
+        cardView.addView(summaryRow)
         container.addView(cardView)
     }
 
@@ -3450,8 +3493,10 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT)
                 .apply { topMargin = dp(10) }
         }
-        fun act(text: String, color: Int, desc: String, fn: () -> Unit) =
-            smallButton(text, fn).apply {
+        fun act(icon: DeckIcon, color: Int, desc: String, fn: () -> Unit) =
+            smallButton("", fn).apply {
+                withDeckIcon(icon, color, 19)
+                compoundDrawablePadding = 0
                 textSize = 15f; setTextColor(color)
                 background = roundedBg(Color.TRANSPARENT, 10)
                 minWidth = dp(34); minimumWidth = dp(34); minHeight = dp(38)
@@ -3459,10 +3504,10 @@ class MainActivity : AppCompatActivity() {
                 contentDescription = desc
                 layoutParams = LinearLayout.LayoutParams(dp(34), dp(38))
             }
-        actionsRow.addView(act("\ud83c\udff7", inkSecondary,
+        actionsRow.addView(act(DeckIcon.TAG, inkSecondary,
             s("Kategori ${account.name}", "Category for ${account.name}")
         ) { categoryDialog(account) })
-        actionsRow.addView(act("\ud83d\udccc", inkSecondary,
+        actionsRow.addView(act(DeckIcon.PIN, inkSecondary,
             if (account.pinned) s("Lepas pin ${account.name}", "Unpin ${account.name}")
             else s("Pin ${account.name} ke atas", "Pin ${account.name} to top")
         ) {
@@ -3474,10 +3519,10 @@ class MainActivity : AppCompatActivity() {
                 else s("Pin ${account.name} dilepas.", "${account.name} unpinned.")
             )
         }.apply { alpha = if (account.pinned) 1f else 0.35f })
-        actionsRow.addView(act("\u270e", inkSecondary,
+        actionsRow.addView(act(DeckIcon.PENCIL, inkSecondary,
             s("Edit ${account.name}", "Edit ${account.name}")
         ) { accountMenuDialog(account) })
-        actionsRow.addView(act("\ud83d\uddd1", danger,
+        actionsRow.addView(act(DeckIcon.TRASH, danger,
             s("Hapus ${account.name}", "Delete ${account.name}")
         ) {
             AlertDialog.Builder(this)
@@ -3811,11 +3856,11 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
         }
         imageRow.addView(smallButton(
-            "\ud83d\uddbc " + s(
-                "Pilih gambar (bulk)", "Pick images (bulk)")
+            s("Pilih gambar (bulk)", "Pick images (bulk)")
         ) {
             broadcastImagesLauncher.launch(arrayOf("image/*"))
         }.apply {
+            withDeckIcon(DeckIcon.IMAGE, ink, 19)
             layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
                 .apply { marginEnd = dp(8) }
         })
