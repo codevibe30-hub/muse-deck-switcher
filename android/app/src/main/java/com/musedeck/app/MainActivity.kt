@@ -2316,8 +2316,11 @@ class MainActivity : AppCompatActivity() {
                     }
                     swiped
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                    swiped
+                MotionEvent.ACTION_UP -> {
+                    if (!swiped) btn.performClick()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> swiped
                 else -> false
             }
         }
