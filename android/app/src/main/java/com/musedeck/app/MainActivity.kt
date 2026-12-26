@@ -31,6 +31,7 @@ import android.provider.MediaStore
 import android.util.Base64
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -175,6 +176,10 @@ class MainActivity : AppCompatActivity() {
     private var skillFileLabel: TextView? = null
     private var dashboardOpen = false
     private var homeButton: Button? = null
+    private var unifiedNavView: LinearLayout? = null
+    private var navHandleView: Button? = null
+    private var mainContentView: LinearLayout? = null
+    private var navHidden = false
     private lateinit var activeAccountLabel: TextView
     private lateinit var topVpnText: TextView
     private lateinit var accountSection: LinearLayout
@@ -907,6 +912,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(canvas)
             setPadding(0, 0, 0, dp(88))
         }
+        mainContentView = content
 
         // Bar atas tipis: akun aktif + status VPN ringkas (tanpa hamburger).
         val topBar = LinearLayout(this).apply {
@@ -1441,6 +1447,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
             }
+            attachNavSwipe(btn)
             if (item.tabIndex >= 0) dashTabButtons.add(btn)
             if (item.id == "ganti") bottomSwitcherButton = btn
             if (item.id == "akun") homeButton = btn
@@ -1478,7 +1485,31 @@ class MainActivity : AppCompatActivity() {
                     Gravity.BOTTOM
                 ).apply { setMargins(dp(10), 0, dp(10), dp(12)) }
             )
+            // Gagang kecil untuk memunculkan lagi bar yang
+            // disembunyikan (geser bar ke bawah untuk hide).
+            val navHandle = smallButton("") { setNavHidden(false) }.apply {
+                withDeckIcon(DeckIcon.CHEVRON_UP, inkSecondary, 18)
+                background = roundedBg(
+                    if (night) Color.parseColor("#1b1b1d")
+                    else Color.parseColor("#fffdf8"), 20, hairline)
+                elevation = dp(8).toFloat()
+                minHeight = dp(28)
+                setPadding(dp(18), dp(2), dp(18), dp(2))
+                visibility = View.GONE
+                contentDescription = s(
+                    "Tampilkan navigasi", "Show navigation")
+            }
+            navHandleView = navHandle
+            addView(
+                navHandle,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                ).apply { setMargins(0, 0, 0, dp(8)) }
+            )
         }
+        unifiedNavView = unifiedNav
         rootFrame = frame
         ViewCompat.setOnApplyWindowInsetsListener(frame) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
@@ -2263,6 +2294,67 @@ class MainActivity : AppCompatActivity() {
             btn.setTypeface(
                 btn.typeface,
                 if (isActive) Typeface.BOLD else Typeface.NORMAL)
+        }
+    }
+
+    /**
+     * Geser tombol bar navigasi ke bawah untuk menyembunyikan
+     * bar. Sentuhan biasa tetap jadi klik tombol.
+     */
+    private fun attachNavSwipe(btn: Button) {
+        var downY = 0f
+        var swiped = false
+        btn.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downY = event.rawY; swiped = false; false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!swiped && event.rawY - downY > dp(40)) {
+                        swiped = true
+                        setNavHidden(true)
+                    }
+                    swiped
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    swiped
+                else -> false
+            }
+        }
+    }
+
+    /**
+     * Sembunyikan/munculkan floating navigation bar dengan
+     * animasi halus. Saat hide, padding bawah konten dilepas
+     * supaya WebView/dashboard penuh dan tidak terhalang;
+     * yang tersisa hanya gagang kecil di tepi bawah.
+     */
+    private fun setNavHidden(hidden: Boolean) {
+        val nav = unifiedNavView ?: return
+        if (hidden == navHidden) return
+        navHidden = hidden
+        val handle = navHandleView
+        if (hidden) {
+            nav.animate()
+                .translationY(nav.height + dp(24).toFloat())
+                .alpha(0f).setDuration(220)
+                .withEndAction {
+                    nav.visibility = View.GONE
+                    handle?.apply {
+                        alpha = 0f
+                        visibility = View.VISIBLE
+                        animate().alpha(1f).setDuration(160).start()
+                    }
+                }.start()
+            mainContentView?.setPadding(0, 0, 0, dp(8))
+        } else {
+            handle?.visibility = View.GONE
+            nav.visibility = View.VISIBLE
+            nav.translationY = nav.height + dp(24).toFloat()
+            nav.alpha = 0f
+            nav.animate().translationY(0f).alpha(1f)
+                .setDuration(220).start()
+            mainContentView?.setPadding(0, 0, 0, dp(88))
         }
     }
 
@@ -6330,6 +6422,8 @@ class MainActivity : AppCompatActivity() {
                     "unduhan, Notifikasi, dan Ulangi tour kalau mau " +
                     "melihat tour ini lagi. Di bawah halaman Muse ada " +
                     "Akun (dashboard), Ganti akun, dan Muat ulang. " +
+                    "Geser bar itu ke bawah untuk menyembunyikannya, " +
+                    "ketuk gagang kecil di bawah untuk memunculkan lagi. " +
                     "Selesai — selamat memakai Muse Deck!",
                 "Under Settings is everything else: Privacy, Leak test, " +
                     "Language, Updates, Diagnostics, Download folder, " +
