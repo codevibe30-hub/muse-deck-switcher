@@ -2301,6 +2301,9 @@ class MainActivity : AppCompatActivity() {
      * Geser tombol bar navigasi ke bawah untuk menyembunyikan
      * bar. Sentuhan biasa tetap jadi klik tombol.
      */
+    // Klik tetap lewat performClick di ACTION_UP; listener ini
+    // hanya menambah gestur geser-bawah untuk hide.
+    @SuppressLint("ClickableViewAccessibility")
     private fun attachNavSwipe(btn: Button) {
         var downY = 0f
         var swiped = false
