@@ -198,6 +198,26 @@ object EventNotifications {
         )
     }
 
+    /** Notifikasi tes dari dialog Notifikasi: membuktikan izin
+     *  Android + channel benar-benar bisa tampil di HP ini. */
+    fun notifyTest(context: Context, store: Store) {
+        val id = indonesian(store)
+        post(
+            context, store, notificationId = 3004,
+            channelBase = "messages",
+            channelName = if (id) "Pesan & approval" else "Messages & approvals",
+            title = if (id) "Notifikasi tes Muse Deck"
+            else "Muse Deck test notification",
+            body = if (id) {
+                "Kalau ini tampil, izin dan channel notifikasi beres."
+            } else {
+                "If this shows, notification permission and channel work."
+            },
+            priority = NotificationCompat.PRIORITY_HIGH,
+            importance = NotificationManager.IMPORTANCE_HIGH
+        )
+    }
+
     private fun indonesian(store: Store): Boolean =
         resolveUiLanguage(store.uiLanguageRaw, null) == UiLanguage.INDONESIAN
 

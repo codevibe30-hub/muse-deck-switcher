@@ -4885,10 +4885,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface fun reportStatusSnippet(
             botState: String, snippet: String
         ) {
-            mainHandler.post {
-                lastSnippetByAccount[accountId] = snippet
-                onBotState(accountId, botState)
-            }
+            mainHandler.post { onBotState(accountId, botState, snippet) }
         }
         @JavascriptInterface fun reportUsageStatus(a: String, b: String) {}
         @JavascriptInterface fun reportIdentityStatus(a: String, b: String) {}
@@ -4938,10 +4935,11 @@ class MainActivity : AppCompatActivity() {
                 when (o.optString("type")) {
                     "autoApproved" -> reportAutoApproved(o.optString("label"))
                     "status" -> {
-                        lastSnippetByAccount[accountId] =
-                            o.optString("lastMessage")
-                        reportStatus(o.optString("authState"),
-                            o.optString("botState"))
+                        val snippet = o.optString("lastMessage")
+                        mainHandler.post {
+                            onBotState(accountId,
+                                o.optString("botState"), snippet)
+                        }
                     }
                     "quota" -> reportQuota(o.optString("quotaJson"))
                     "identity" -> reportIdentity(o.optString("avatar"), o.optString("email"))
@@ -4983,41 +4981,48 @@ class MainActivity : AppCompatActivity() {
      * dedupe per akun maks 1x per menit per jenis supaya tidak
      * spam. Di depan layar pengguna sudah melihatnya sendiri.
      */
-    private fun onBotState(accountId: String, botState: String) {
+    private fun onBotState(
+        accountId: String,
+        botState: String,
+        snippet: String = lastSnippetByAccount[accountId].orEmpty()
+    ) {
         // Akun OFF keluar dari watcher/notifikasi selama OFF.
         if (accounts.firstOrNull { it.id == accountId }?.sleeping == true) {
             return
         }
         val prev = lastBotStateByAccount[accountId]
+        val prevSnippet = lastSnippetByAccount[accountId]
         lastBotStateByAccount[accountId] = botState
-        if (prev == null || prev == botState) return
-        val approval = botState == "needs_auth"
-        val done = prev == "working" && botState == "idle"
-        if (!approval && !done) return
-        // Badge belum-dicek: satu hitungan per transisi kejadian
-        // (anti-dobel). Akun OFF sudah return di atas. Tidak
-        // dihitung bila akun itu sedang dibuka di depan mata.
+        if (snippet.isNotBlank()) {
+            lastSnippetByAccount[accountId] = snippet
+        }
+        // Penekanan hanya bila akun ini persis sedang dibuka.
+        // v1.1.13 menekan semua notif selama aplikasi di depan
+        // (dashboard/akun lain ikut tertelan) dan hanya kenal
+        // transisi working -> idle, jadi pesan yang datang saat
+        // idle tidak pernah jadi notifikasi.
         val sedangDilihat = appInForeground && !dashboardOpen &&
             accountId == activeAccountId
-        if (!sedangDilihat) {
-            store.setUnreadCount(accountId,
-                store.unreadCount(accountId) + 1)
-            renderAccounts()
-        }
-        if (appInForeground) return
-        // Coalesce: maks 1 notif per akun per jenis per 10 menit,
-        // ID notifikasi stabil per akun (menggantikan, bukan
-        // menumpuk). Dedupe kejadian persisten lewat badge +
-        // transisi state; baseline cold-start diam karena prev
-        // null tidak pernah memicu notif.
+        val event = notifyDecision(
+            prev, botState, prevSnippet, snippet, sedangDilihat
+        )
+        if (event == NotifyEvent.NONE) return
+        val approval = event == NotifyEvent.APPROVAL
+        store.setUnreadCount(accountId,
+            store.unreadCount(accountId) + 1)
+        renderAccounts()
+        // Coalesce singkat anti-burst streaming; ID notifikasi
+        // stabil per akun menggantikan, bukan menumpuk.
         val key = accountId + if (approval) ":approval" else ":done"
         val now = System.currentTimeMillis()
-        if (now - (lastNotifyAtByAccount[key] ?: 0L) < 600_000L) return
+        if (now - (lastNotifyAtByAccount[key] ?: 0L) < 30_000L) return
         lastNotifyAtByAccount[key] = now
         val account = accounts.firstOrNull { it.id == accountId } ?: return
         EventNotifications.notifyAccountEvent(
             this, store, accountId, account.name, approval,
-            snippet = lastSnippetByAccount[accountId].orEmpty()
+            snippet = snippet.ifBlank {
+                lastSnippetByAccount[accountId].orEmpty()
+            }
         )
     }
 
@@ -7806,7 +7811,8 @@ class MainActivity : AppCompatActivity() {
                 s(
                     "Pesan & approval saat di belakang layar",
                     "Messages & approvals while in background"
-                ) + mark(store.notifyMessages)
+                ) + mark(store.notifyMessages),
+                s("Kirim notifikasi tes", "Send a test notification")
             ),
             negativeLabel = s("Tutup", "Close")
         ) { which ->
@@ -7823,10 +7829,30 @@ class MainActivity : AppCompatActivity() {
                     store.notifySound = !store.notifySound
                     store.notifySound
                 }
-                else -> {
+                3 -> {
                     store.notifyMessages = !store.notifyMessages
                     if (!store.notifyMessages) WatchService.stop(this)
                     store.notifyMessages
+                }
+                else -> {
+                    // Tes izin + channel langsung dari dialog.
+                    if (Build.VERSION.SDK_INT >= 33 &&
+                        ContextCompat.checkSelfPermission(
+                            this,
+                            android.Manifest.permission.POST_NOTIFICATIONS
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        eventNotificationPermissionLauncher.launch(
+                            android.Manifest.permission.POST_NOTIFICATIONS
+                        )
+                    } else {
+                        EventNotifications.notifyTest(this, store)
+                        toast(s(
+                            "Notifikasi tes dikirim, cek panel notifikasi.",
+                            "Test notification sent, check the shade."
+                        ))
+                    }
+                    false
                 }
             }
             if (turningOn && Build.VERSION.SDK_INT >= 33 &&
