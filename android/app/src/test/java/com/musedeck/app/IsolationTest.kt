@@ -83,8 +83,8 @@ class IsolationTest {
         assertTrue(script.contains("state: 'prompt'"))
         assertTrue(script.contains("'geolocation', 'notifications'"))
         assertTrue(script.contains("window.RTCPeerConnection = BlockedRTC"))
-        assertTrue(script.contains("host.endsWith('.muse.ai')"))
-        assertTrue(script.contains("host.endsWith('.meta.ai')"))
+        assertTrue(script.contains("h.endsWith('.muse.ai')"))
+        assertTrue(script.contains("h.endsWith('.meta.ai')"))
         // VPN mati (default): tidak ada penyaringan kandidat.
         assertTrue(script.contains("} else if (false) {"))
     }
