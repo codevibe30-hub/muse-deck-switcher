@@ -3762,12 +3762,12 @@ class MainActivity : AppCompatActivity() {
                 (1024.0 * 1024.0)
             s(
                 "${broadcastImageUris.size} gambar dipilih " +
-                    "(${String.format("%.1f", totalMb)} MB): " +
+                    "(${String.format(java.util.Locale.US, "%.1f", totalMb)} MB): " +
                     broadcastImageUris.joinToString(", ") {
                         displayName(it)
                     },
                 "${broadcastImageUris.size} images chosen " +
-                    "(${String.format("%.1f", totalMb)} MB): " +
+                    "(${String.format(java.util.Locale.US, "%.1f", totalMb)} MB): " +
                     broadcastImageUris.joinToString(", ") {
                         displayName(it)
                     })
