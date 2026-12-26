@@ -231,6 +231,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var blockedTitle: TextView
     private lateinit var blockedMessage: TextView
     private lateinit var progressBar: ProgressBar
+    // Banner jalan-keluar pratinjau browser macet loading.
+    private var previewStuckBanner: LinearLayout? = null
+    private var previewLoadingSinceMs = 0L
+    private var previewWatchdogStarted = false
     private lateinit var multiProfileNote: TextView
     private var testResultText: TextView? = null
 
@@ -908,6 +912,38 @@ class MainActivity : AppCompatActivity() {
             )
         }
         content.addView(progressBar)
+
+        // Banner pratinjau macet: hanya muncul bila teks loading
+        // pratinjau browser Muse terlihat >15 detik (watchdog di
+        // bawah), tidak menutupi halaman normal/preview yang sehat.
+        previewStuckBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(card, 14, hairline)
+            setPadding(dp(14), dp(8), dp(10), dp(8))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(12), dp(6), dp(12), dp(6)) }
+            addView(label(
+                s(
+                    "Pratinjau browser lama loading. Muat ulang " +
+                        "pratinjaunya, atau cek VPN lalu coba lagi.",
+                    "Browser preview is taking long to load. Reload " +
+                        "the preview, or check the VPN and try again."
+                ), 13f, color = inkSecondary
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                )
+            })
+            addView(smallButton(s("Muat ulang preview", "Reload preview")) {
+                reloadStuckPreview()
+            })
+        }
+        content.addView(previewStuckBanner)
+        startPreviewWatchdog()
 
         // Area WebView + overlay fail-closed (sebesar mungkin).
         webContainer = FrameLayout(this).apply {
@@ -3742,6 +3778,75 @@ class MainActivity : AppCompatActivity() {
             )
     }
 
+    /**
+     * Watchdog pratinjau browser: probe teks loading preview di
+     * halaman akun aktif tiap 5 detik. Loading >15 detik = banner
+     * jalan-keluar tampil; preview sehat/selesai = banner sembunyi
+     * dan timer reset. Probe hanya membaca teks yang terlihat,
+     * tidak menyentuh isi chat.
+     */
+    private fun startPreviewWatchdog() {
+        if (previewWatchdogStarted) return
+        previewWatchdogStarted = true
+        val probe = object : Runnable {
+            override fun run() {
+                mainHandler.postDelayed(this, 5_000L)
+                val web = activeWebView()
+                if (web == null || dashboardOpen || vpnState.blocked ||
+                    !appInForeground
+                ) {
+                    previewLoadingSinceMs = 0L
+                    previewStuckBanner?.visibility = View.GONE
+                    return
+                }
+                web.evaluateJavascript(
+                    "(function(){try{var t=(document.body&&" +
+                        "document.body.innerText||'').slice(0,6000);" +
+                        "return /menyiapkan pratinjau browser|" +
+                        "menghubungkan\\.\\.\\.|preparing browser preview|" +
+                        "connecting\\.\\.\\.|loading preview|" +
+                        "memuat pratinjau/i.test(t)?'1':'0';}" +
+                        "catch(e){return '0';}})()"
+                ) { hasil ->
+                    if (hasil == "\"1\"") {
+                        if (previewLoadingSinceMs == 0L) {
+                            previewLoadingSinceMs =
+                                System.currentTimeMillis()
+                        } else if (System.currentTimeMillis() -
+                            previewLoadingSinceMs > 15_000L
+                        ) {
+                            previewStuckBanner?.visibility = View.VISIBLE
+                        }
+                    } else {
+                        previewLoadingSinceMs = 0L
+                        previewStuckBanner?.visibility = View.GONE
+                    }
+                }
+            }
+        }
+        mainHandler.postDelayed(probe, 5_000L)
+    }
+
+    /** Muat ulang preview macet: klik tombol coba-lagi halaman
+     *  bila ada, selain itu muat ulang halaman akun ini. */
+    private fun reloadStuckPreview() {
+        val web = activeWebView() ?: return
+        previewLoadingSinceMs = 0L
+        previewStuckBanner?.visibility = View.GONE
+        if (vpnState.blocked) return
+        web.evaluateJavascript(
+            "(function(){try{var bs=document.querySelectorAll(" +
+                "'button,[role=\"button\"]');" +
+                "for(var i=0;i<bs.length;i++){var tx=(bs[i].innerText||" +
+                "bs[i].getAttribute('aria-label')||'').trim();" +
+                "if(/^(muat ulang|coba lagi|retry|reload|refresh)$/i" +
+                ".test(tx)){bs[i].click();return 'clicked';}}" +
+                "return 'none';}catch(e){return 'none';}})()"
+        ) { hasil ->
+            if (hasil != "\"clicked\"") web.reload()
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView(
         web: WebView,
@@ -3751,18 +3856,43 @@ class MainActivity : AppCompatActivity() {
         web.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            databaseEnabled = true
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = true
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = false
             allowContentAccess = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            // Pratinjau browser Muse bisa memuat iframe/stream
+            // http/ws di dalam halaman https; NEVER_ALLOW membuat
+            // preview mentok loading selamanya. COMPATIBILITY =
+            // perilaku Chrome biasa (yang berbahaya tetap diblokir
+            // WebView), fail-closed VPN tidak berubah.
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            // Preview adalah video/canvas WebRTC: jangan sampai
+            // gambar/stream ditahan setting, renderer akun aktif
+            // jangan diturunkan prioritasnya sampai stream macet.
+            loadsImagesAutomatically = true
+            blockNetworkImage = false
+            blockNetworkLoads = false
+            cacheMode = WebSettings.LOAD_DEFAULT
+            setGeolocationEnabled(false)
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                safeBrowsingEnabled = true
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                rendererPriorityPolicy =
+                    WebView.RENDERER_PRIORITY_IMPORTANT
+            }
             // Hilangkan token "; wv" supaya login tidak ditolak sebagai webview.
             userAgentString = userAgentString.replace("; wv", "")
             setSupportZoom(true)
             builtInZoomControls = false
             displayZoomControls = false
         }
+        // Stream preview WebRTC/canvas butuh akselerasi hardware;
+        // layer software membuat frame tidak pernah tampil di
+        // sebagian HP (preview terlihat loading terus).
+        web.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         if (night && WebViewFeature.isFeatureSupported(
                 WebViewFeature.ALGORITHMIC_DARKENING
             )
@@ -3878,7 +4008,8 @@ class MainActivity : AppCompatActivity() {
                 ": ${settings.langMode.name.lowercase()}" +
                 (eff.language?.let { " → $it" } ?: " → $systemWord"),
             s("Lokasi GPS: diblokir", "GPS location: blocked"),
-            s("WebRTC: diblokir", "WebRTC: blocked"),
+            s("WebRTC: diblokir, kecuali pratinjau browser Muse",
+                    "WebRTC: blocked, except Muse browser preview"),
             s(
                 "Mikrofon/kamera: tanya dulu, hanya muse.ai",
                 "Microphone/camera: ask first, muse.ai only"
@@ -3895,13 +4026,13 @@ class MainActivity : AppCompatActivity() {
                     "Ini yang dilihat website, terpisah dari bahasa tampilan " +
                     "aplikasi (Beranda, lalu Pengaturan, lalu Bahasa). Timezone tersimpan di akun " +
                     "Muse diubah di settings akun. Mikrofon/kamera hanya " +
-                    "setelah dialog izin per akun; WebRTC tetap diblokir.",
+                    "setelah dialog izin per akun; WebRTC tetap diblokir kecuali pratinjau browser Muse (kandidat IP lokal disaring saat VPN).",
                 "Page timezone/language follow the VPN profile (Auto). " +
                     "This is what websites see, separate from the app display " +
                     "language (Home, then Settings, then Language). The timezone saved in your " +
                     "Muse account is changed in account settings. " +
                     "Microphone/camera only after the per-account permission " +
-                    "dialog; WebRTC stays blocked."
+                    "dialog; WebRTC stays blocked except Muse browser preview (local IP candidates filtered on VPN)."
             ),
             choices = items.toList(),
             negativeLabel = s("Tutup", "Close")
@@ -4152,7 +4283,8 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
                 appendLine(s("Lokasi GPS: diblokir", "GPS location: blocked"))
-                appendLine(s("WebRTC: diblokir", "WebRTC: blocked"))
+                appendLine(s("WebRTC: diblokir, kecuali pratinjau browser Muse",
+                        "WebRTC: blocked, except Muse browser preview"))
                 appendLine(
                     s(
                         "Mikrofon/kamera: tanya dulu, hanya muse.ai",
@@ -5000,6 +5132,38 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
+        }
+        override fun onRenderProcessGone(
+            view: WebView?,
+            detail: android.webkit.RenderProcessGoneDetail?
+        ): Boolean {
+            // Renderer mati (OOM/GPU) tanpa handler ini = halaman
+            // beku/loading selamanya dan aplikasi bisa ikut mati.
+            // Buang WebView akun ini, sesi profil tetap persisten,
+            // akun dibuka lagi memuat ulang dari sesi yang sama.
+            val web = view ?: return true
+            mainHandler.post {
+                if (webViews[accountId] === web) webViews.remove(accountId)
+                if (popupWebView === web) popupWebView = null
+                isolationHandlers.remove(web)?.remove()
+                downloadNameHandlers.remove(web)?.remove()
+                (web.parent as? ViewGroup)?.removeView(web)
+                try { web.destroy() } catch (e: Exception) { }
+                toast(
+                    s(
+                        "Halaman akun dimuat ulang (renderer berhenti). " +
+                            "Sesi login tetap tersimpan.",
+                        "Account page reloaded (renderer stopped). " +
+                            "The login session is still saved."
+                    )
+                )
+                if (accountId == activeAccountId && !dashboardOpen &&
+                    !vpnState.blocked
+                ) {
+                    showAccount(accountId, loadHome = true)
+                }
+            }
+            return true
         }
     }
 

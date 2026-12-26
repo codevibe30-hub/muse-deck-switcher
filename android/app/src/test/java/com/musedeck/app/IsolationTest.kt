@@ -85,18 +85,22 @@ class IsolationTest {
         assertTrue(script.contains("window.RTCPeerConnection = BlockedRTC"))
         assertTrue(script.contains("host.endsWith('.muse.ai')"))
         assertTrue(script.contains("host.endsWith('.meta.ai')"))
-        // VPN mati (default): tidak ada pemaksaan relay.
+        // VPN mati (default): tidak ada penyaringan kandidat.
         assertTrue(script.contains("} else if (false) {"))
     }
 
     @Test
-    fun `webrtc host muse relay-only saat vpn diinginkan`() {
+    fun `webrtc preview saring kandidat host saat vpn diinginkan`() {
         val eff = effectiveIsolation(IsolationSettings(), true, "SG", null)
-        assertTrue(eff.webrtcRelayOnly)
+        assertTrue(eff.webrtcFilterHostCandidates)
         val script = isolationScript(eff)
         assertTrue(script.contains("} else if (true) {"))
-        assertTrue(script.contains("config.iceTransportPolicy = 'relay'"))
+        assertTrue(script.contains("typ host"))
+        assertTrue(script.contains("ancestorOrigins"))
+        // Relay-only lama bikin preview mentok loading bila server
+        // preview tanpa TURN: tidak boleh balik lagi.
+        assertTrue(!script.contains("iceTransportPolicy"))
         val direct = effectiveIsolation(IsolationSettings(), false, "SG", null)
-        assertTrue(!direct.webrtcRelayOnly)
+        assertTrue(!direct.webrtcFilterHostCandidates)
     }
 }

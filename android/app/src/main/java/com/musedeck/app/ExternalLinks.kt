@@ -25,6 +25,12 @@ object ExternalLinks {
         "appleid.apple.com",
         "login.microsoftonline.com",
         "meta.com",
+        // meta.ai = rumah pratinjau browser Muse (agent.meta.ai
+        // dsb). Tanpa ini klik/window.open preview dianggap tautan
+        // eksternal: dilempar ke browser sistem / window.open
+        // balik null, panel preview mentok loading (laporan HP
+        // 2026-12-26 "mentok itu browser nya loading terus").
+        "meta.ai",
         "instagram.com"
     )
 
@@ -69,7 +75,7 @@ object ExternalLinks {
   window.__museDeckExternalLinks = true;
   var IN_APP = ['muse.ai','accounts.google.com','www.google.com',
     'facebook.com','appleid.apple.com','login.microsoftonline.com',
-    'meta.com','instagram.com'];
+    'meta.com','meta.ai','instagram.com'];
   function isExternal(raw) {
     try {
       var u = new URL(raw, location.href);

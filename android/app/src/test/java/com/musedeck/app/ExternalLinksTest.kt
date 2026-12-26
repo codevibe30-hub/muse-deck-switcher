@@ -23,7 +23,11 @@ class ExternalLinksTest {
             "https://muse.ai/chat/123",
             "https://www.muse.ai/",
             "https://accounts.google.com/signin",
-            "https://www.facebook.com/login"
+            "https://www.facebook.com/login",
+            // Pratinjau browser Muse tinggal di meta.ai: wajib
+            // tetap di dalam aplikasi, bukan dilempar keluar.
+            "https://agent.meta.ai/browser/123",
+            "https://meta.ai/"
         )) {
             assertNull(raw, ExternalLinks.externalTarget(raw))
         }

@@ -17,10 +17,17 @@ package com.musedeck.app
  * diblokir di semua host KECUALI host Muse sendiri: pratinjau browser
  * Muse ("Menyiapkan pratinjau browser") streaming lewat WebRTC, dan
  * blokir total membuatnya macet selamanya di "Menghubungkan..."
- * (laporan HP 2026-12-24). Di host Muse saat VPN diinginkan, koneksi
- * dipaksa iceTransportPolicy "relay" supaya kandidat host/srflx (IP
- * asli) tidak pernah terkumpul; saat VPN mati tidak ada yang perlu
- * disembunyikan dari rute langsung yang memang dipilih user.
+ * (laporan HP 2026-12-24). v1.1.12: preview masih "mentok loading
+ * terus" — dua lubang ditutup. (1) Stream preview bisa tinggal di
+ * iframe host LAIN (bukan muse.ai/meta.ai) yang tertanam di halaman
+ * Muse; script ini jalan di semua frame, jadi iframe itu kena blokir
+ * RTC total. Sekarang frame yang ancestorOrigins-nya host Muse ikut
+ * boleh WebRTC. (2) Relay-only saat VPN membuat preview tidak pernah
+ * nyambung bila server preview tidak menyediakan TURN. Trafik UDP
+ * aplikasi ini lewat tunnel VPN, jadi kandidat srflx yang terlihat
+ * adalah IP keluar VPN, bukan IP asli; yang benar-benar bocor hanya
+ * kandidat host (IP LAN). Jadi saat VPN diinginkan kandidat host
+ * disaring dari SDP + event ICE, srflx/relay tetap jalan.
  */
 enum class IsolationMode { AUTO, CUSTOM, SYSTEM }
 
@@ -34,8 +41,8 @@ data class IsolationSettings(
 data class EffectiveIsolation(
     val timeZone: String?,
     val language: String?,
-    /** True saat VPN diinginkan: WebRTC host Muse relay-only. */
-    val webrtcRelayOnly: Boolean = false
+    /** True saat VPN diinginkan: saring kandidat host (IP LAN) dari WebRTC preview. */
+    val webrtcFilterHostCandidates: Boolean = false
 )
 
 /** Token negara/kota umum di nama profil / endpoint -> zona IANA + bahasa. */
@@ -118,7 +125,7 @@ fun effectiveIsolation(
         IsolationMode.CUSTOM -> sanitizeLanguage(settings.langCustom)
         IsolationMode.AUTO -> autoLang
     }
-    return EffectiveIsolation(zone, lang, webrtcRelayOnly = vpnDesired)
+    return EffectiveIsolation(zone, lang, webrtcFilterHostCandidates = vpnDesired)
 }
 
 val COMMON_TIMEZONES = listOf(
@@ -146,8 +153,9 @@ val COMMON_LANGUAGES = listOf(
  *   (keputusan asli di dialog native onPermissionRequest)
  * - RTCPeerConnection diblokir di host selain Muse (tidak ada IP
  *   lokal/asli lewat WebRTC), termasuk saat mikrofon diizinkan untuk
- *   voice input. Host Muse (muse.ai / *.meta.ai) boleh WebRTC
- *   untuk pratinjau browser; bila VPN diinginkan dipaksa relay-only.
+ *   voice input. Host Muse (muse.ai / *.meta.ai) dan iframe yang
+ *   tertanam di halaman Muse (ancestorOrigins) boleh WebRTC untuk
+ *   pratinjau browser; bila VPN diinginkan kandidat host disaring.
  */
 fun isolationScript(effective: EffectiveIsolation): String {
     val zone = effective.timeZone?.let { "'${sanitizeZone(it)}'" } ?: "null"
@@ -223,27 +231,109 @@ fun isolationScript(effective: EffectiveIsolation): String {
     } catch (e) {}
     try {
       var host = (location.hostname || '').toLowerCase();
-      var museHost = host === 'muse.ai' || host.endsWith('.muse.ai') ||
-        host === 'meta.ai' || host.endsWith('.meta.ai');
+      var isMuseHost = function (h) {
+        return h === 'muse.ai' || h.endsWith('.muse.ai') ||
+          h === 'meta.ai' || h.endsWith('.meta.ai');
+      };
+      var museHost = isMuseHost(host);
+      if (!museHost) {
+        // Iframe stream pratinjau browser bisa di host lain, tapi
+        // tertanam di halaman Muse: ancestorOrigins membuktikan
+        // induknya. Tanpa ini RTC di iframe itu keblokir total dan
+        // preview mentok di loading selamanya.
+        try {
+          var anc = location.ancestorOrigins || [];
+          for (var ai = 0; ai < anc.length; ai++) {
+            var ah = '';
+            try { ah = new URL(anc[ai]).hostname.toLowerCase(); } catch (e) {}
+            if (isMuseHost(ah)) { museHost = true; break; }
+          }
+        } catch (e) {}
+      }
       if (!museHost) {
         var BlockedRTC = function () { throw new Error('WebRTC diblokir Muse Deck'); };
         window.RTCPeerConnection = BlockedRTC;
         window.webkitRTCPeerConnection = BlockedRTC;
-      } else if (${effective.webrtcRelayOnly}) {
-        // VPN diinginkan: pratinjau browser Muse tetap jalan lewat
-        // TURN relay saja, kandidat host/srflx (IP asli) tidak dibuat.
+      } else if (${effective.webrtcFilterHostCandidates}) {
+        // VPN diinginkan: saring kandidat host (IP LAN) saja.
+        // srflx lewat tunnel = IP keluar VPN, relay tetap boleh;
+        // relay-only lama bikin preview tidak pernah nyambung
+        // bila server preview tanpa TURN.
         var OrigRTC = window.RTCPeerConnection;
         if (typeof OrigRTC === 'function') {
-          var RelayRTC = function (config, constraints) {
-            config = Object.assign({}, config || {});
-            config.iceTransportPolicy = 'relay';
-            return new OrigRTC(config, constraints);
+          var stripHost = function (sdp) {
+            if (typeof sdp !== 'string') return sdp;
+            return sdp.split('\r\n').filter(function (line) {
+              return !/^a=candidate:/.test(line) ||
+                line.indexOf(' typ host') === -1;
+            }).join('\r\n');
           };
-          RelayRTC.prototype = OrigRTC.prototype;
-          RelayRTC.generateCertificate = OrigRTC.generateCertificate &&
+          var isHostCandidate = function (cand) {
+            return !!cand && typeof cand.candidate === 'string' &&
+              cand.candidate.indexOf(' typ host') !== -1;
+          };
+          var FilteredRTC = function (config, constraints) {
+            var pc = new OrigRTC(config, constraints);
+            try {
+              var origSetLocal = pc.setLocalDescription.bind(pc);
+              pc.setLocalDescription = function (desc) {
+                if (desc && typeof desc.sdp === 'string') {
+                  desc = { type: desc.type, sdp: stripHost(desc.sdp) };
+                }
+                return origSetLocal(desc);
+              };
+              var origCreateOffer = pc.createOffer.bind(pc);
+              pc.createOffer = function () {
+                return origCreateOffer.apply(null, arguments).then(function (desc) {
+                  if (desc && typeof desc.sdp === 'string') {
+                    return { type: desc.type, sdp: stripHost(desc.sdp) };
+                  }
+                  return desc;
+                });
+              };
+              var origCreateAnswer = pc.createAnswer.bind(pc);
+              pc.createAnswer = function () {
+                return origCreateAnswer.apply(null, arguments).then(function (desc) {
+                  if (desc && typeof desc.sdp === 'string') {
+                    return { type: desc.type, sdp: stripHost(desc.sdp) };
+                  }
+                  return desc;
+                });
+              };
+              // Event ICE: kandidat host jangan pernah sampai ke
+              // halaman (yang lalu meneruskannya ke server preview).
+              var origAdd = pc.addEventListener.bind(pc);
+              pc.addEventListener = function (type, listener, options) {
+                if (type === 'icecandidate' && typeof listener === 'function') {
+                  return origAdd(type, function (ev) {
+                    if (isHostCandidate(ev.candidate)) return;
+                    return listener.call(pc, ev);
+                  }, options);
+                }
+                return origAdd(type, listener, options);
+              };
+              var userOnIce = null;
+              Object.defineProperty(pc, 'onicecandidate', {
+                configurable: true,
+                enumerable: true,
+                get: function () { return userOnIce; },
+                set: function (fn) {
+                  userOnIce = fn;
+                  origAdd('icecandidate', function (ev) {
+                    if (isHostCandidate(ev.candidate)) return;
+                    if (typeof userOnIce === 'function') userOnIce.call(pc, ev);
+                  });
+                }
+              });
+            } catch (e) {}
+            return pc;
+          };
+          FilteredRTC.prototype = OrigRTC.prototype;
+          try { Object.setPrototypeOf(FilteredRTC, OrigRTC); } catch (e) {}
+          FilteredRTC.generateCertificate = OrigRTC.generateCertificate &&
             OrigRTC.generateCertificate.bind(OrigRTC);
-          window.RTCPeerConnection = RelayRTC;
-          window.webkitRTCPeerConnection = RelayRTC;
+          window.RTCPeerConnection = FilteredRTC;
+          window.webkitRTCPeerConnection = FilteredRTC;
         }
       }
       // Host Muse + VPN mati: WebRTC asli dibiarkan, rute langsung

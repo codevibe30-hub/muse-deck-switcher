@@ -497,6 +497,14 @@
     if (pctM) reportUsage(parseFloat(pctM[1]), null);
     const avM = txt.match(/\\?"(?:avatar_url|avatarUrl|picture|profile_picture_url|profilePictureUrl|photo_url|photoUrl)\\?"\s*:\s*\\?"(https?:[^"\\]+)\\?"/);
     if (avM) apiAvatarUrl = avM[1].replace(/\\u0026/g, "&").replace(/\\\//g, "/");
+    // v1.1.12 Gmail belum kebaca: email akun sering ada di data
+    // flight/settings sebagai "email":"..." di objek yang tidak
+    // lolos syarat looksLikeUser inspectNode. Ambil hanya dari
+    // KUNCI email eksplisit (bukan email lepas di isi chat).
+    if (!apiEmail) {
+      const emM = txt.match(/\\?"(?:user_email|userEmail|primary_email|primaryEmail|account_email|accountEmail|login_email|loginEmail|email)\\?"\s*:\s*\\?"([^"\\\s]+@[^"\\\s]+\.[A-Za-z]{2,})\\?"/);
+      if (emM) setApiEmail(emM[1]);
+    }
   }
 
   // ---- Usage aktif (indo.5): porting jalur desktop upstream ----
@@ -1006,6 +1014,9 @@
     avatarLastTry = 0;
     refreshBackendQuota(true);
     tryAvatar(true);
+    probeEmailDom(true);
+    fetchInstalledActive(true);
+    maybeAuthCheck(false);
     return "ok";
   };
 
@@ -1015,6 +1026,8 @@
     avatarLastTry = 0;
     reportIdentityStatus("mencoba", "diminta manual dari Pengaturan", true);
     tryAvatar(true);
+    probeEmailDom(true);
+    fetchInstalledActive(true);
     return "ok";
   };
 
@@ -1198,10 +1211,12 @@
   // inspectNode yang sama; diagnostik mencatat sumber + jumlahnya.
   let installedActiveAt = 0;
   let installedActiveInflight = false;
-  async function fetchInstalledActive() {
+  async function fetchInstalledActive(force) {
     if (installedActiveInflight) return;
     // Kosong = coba lagi 30 detik lagi; sudah dapat = 2 menit.
-    const jeda = installedNames.size ? 120000 : 30000;
+    // Email belum kebaca = jalur settings ini juga sumber email,
+    // jadi jangan ditahan jeda panjang.
+    const jeda = force ? 0 : (installedNames.size && apiEmail ? 120000 : 30000);
     if (Date.now() - installedActiveAt < jeda) return;
     if (/\/login|\/auth|auth\.meta\.com/i.test(location.href)) return;
     const tpGlobal = globalThis.TURBOPACK;
@@ -1266,7 +1281,9 @@
                 Object.keys(preRes).slice(0, 8).join(",");
               installedSource = "settings";
               extractInstalled(preRes, 0);
-              inspectNode(preRes, 0);
+              // Data settings akun ini sendiri: email di dalamnya
+              // adalah email akun ini (konteks akun = true).
+              inspectNode(preRes, 0, true);
               installedSource = "api";
             } else if (preRes != null) {
               installedDiag.preload = "balik " + typeof preRes;
@@ -1393,25 +1410,106 @@
   // tampil (header/nav/aside/menu/dialog berlabel akun/profil/
   // pengaturan/email), bukan isi chat. Ketemu = setApiEmail.
   let emailDomLastAt = 0;
-  function probeEmailDom() {
-    if (apiEmail) return;
-    const now = Date.now();
-    if (now - emailDomLastAt < 15000) return;
-    emailDomLastAt = now;
+  const EMAIL_RE = /[^\s@<>()\[\]"']+@[^\s@<>()\[\]"']+\.[A-Za-z]{2,}/;
+  function emailDariTeks(teks) {
+    if (!teks) return "";
+    const m = String(teks).slice(0, 8000).match(EMAIL_RE);
+    return m ? m[0] : "";
+  }
+  // Telusuri satu root (document/shadowRoot/iframe same-origin):
+  // teks + aria-label/title/data-* di area profil/akun saja.
+  function probeEmailRoot(root, depth) {
+    if (!root || depth > 3 || apiEmail) return;
+    let wadah;
     try {
-      const wadah = document.querySelectorAll(
+      wadah = root.querySelectorAll(
         'header, nav, aside, [role="menu"], [role="dialog"], ' +
         '[aria-label*="account" i], [aria-label*="akun" i], ' +
-        '[aria-label*="profile" i], [aria-label*="profil" i]');
-      for (const el of wadah) {
-        if (!isVisible(el)) continue;
-        const teks = ((el.innerText || "") + " " +
+        '[aria-label*="profile" i], [aria-label*="profil" i], ' +
+        '[data-testid*="account" i], [data-testid*="profile" i]');
+    } catch (_) { return; }
+    for (const el of wadah) {
+      try {
+        if (root === document && !isVisible(el)) continue;
+        let teks = (el.innerText || el.textContent || "") + " " +
           (el.getAttribute("aria-label") || "") + " " +
-          (el.getAttribute("title") || "")).slice(0, 4000);
-        if (!/account|akun|profile|profil|settings|pengaturan|email|gmail|sign|login/i.test(teks)) continue;
-        const m = teks.match(/[^\s@<>()\[\]]+@[^\s@<>()\[\]]+\.[A-Za-z]{2,}/);
-        if (m) { setApiEmail(m[0]); return; }
+          (el.getAttribute("title") || "");
+        // Atribut turunan area profil (email sering cuma di
+        // aria-label/title tombol akun, bukan teks terlihat).
+        const turunan = el.querySelectorAll("*");
+        for (let i = 0; i < turunan.length && i < 200; i++) {
+          const a = turunan[i];
+          teks += " " + (a.getAttribute("aria-label") || "") +
+            " " + (a.getAttribute("title") || "") +
+            " " + (a.getAttribute("data-email") || "") +
+            " " + (a.getAttribute("data-testid") || "");
+          if (a.shadowRoot) probeEmailRoot(a.shadowRoot, depth + 1);
+          if (apiEmail) return;
+        }
+        if (!/account|akun|profile|profil|settings|pengaturan|email|gmail|sign|login|@/i.test(teks)) continue;
+        const em = emailDariTeks(teks);
+        if (em) { setApiEmail(em); return; }
+      } catch (_) {}
+    }
+    // Shadow DOM di luar wadah profil yang dikenal.
+    try {
+      const semua = root.querySelectorAll("*");
+      for (let i = 0; i < semua.length && i < 600; i++) {
+        if (semua[i].shadowRoot) probeEmailRoot(semua[i].shadowRoot, depth + 1);
+        if (apiEmail) return;
       }
+    } catch (_) {}
+  }
+  function probeEmailStorageFlight() {
+    if (apiEmail) return;
+    // local/session storage: hanya kunci berbau akun/profil/auth.
+    try {
+      for (const store of [localStorage, sessionStorage]) {
+        for (let i = 0; i < store.length && i < 200; i++) {
+          const k = store.key(i) || "";
+          if (!/user|profile|account|auth|session|settings|identity|viewer/i.test(k)) continue;
+          const v = store.getItem(k) || "";
+          if (v.length > 200000) continue;
+          const emM = v.match(/"(?:user_email|userEmail|primary_email|primaryEmail|account_email|accountEmail|login_email|loginEmail|email)"\s*:\s*"([^"\s]+@[^"\s]+\.[A-Za-z]{2,})"/);
+          if (emM) { setApiEmail(emM[1]); return; }
+          if (/^[^\s@]+@[^\s@]+\.[A-Za-z]{2,}$/.test(v.trim())) {
+            setApiEmail(v.trim()); return;
+          }
+        }
+      }
+    } catch (_) {}
+    // Flight __next_f: kunci email eksplisit saja (inspectText).
+    try {
+      if (Array.isArray(self.__next_f)) {
+        for (let i = 0; i < self.__next_f.length && i < 200; i++) {
+          const e = self.__next_f[i];
+          const s = Array.isArray(e) && typeof e[1] === "string" ? e[1]
+            : (typeof e === "string" ? e : "");
+          if (!s || s.length > 400000 || !/email/i.test(s)) continue;
+          inspectText(s);
+          if (apiEmail) return;
+        }
+      }
+    } catch (_) {}
+  }
+  function probeEmailDom(force) {
+    if (apiEmail) return;
+    const now = Date.now();
+    if (!force && now - emailDomLastAt < 15000) return;
+    emailDomLastAt = now;
+    try {
+      probeEmailRoot(document, 0);
+      if (!apiEmail) {
+        // Iframe same-origin (panel profil/settings bisa di sana).
+        const frames = document.querySelectorAll("iframe");
+        for (const fr of frames) {
+          try {
+            if (fr.contentDocument) probeEmailRoot(fr.contentDocument, 0);
+          } catch (_) {}
+          if (apiEmail) break;
+        }
+      }
+      probeEmailStorageFlight();
     } catch (_) {}
   }
 
@@ -1475,13 +1573,21 @@
           sameOrigin = u.origin === location.origin;
           path = u.pathname;
         } catch (_) {}
-        const skipStream = /\/api\/(chat|messages|conversations|threads|upload|files|media|attachments|spaces)/.test(path);
+        // JANGAN clone respons stream/signaling: clone().text()
+        // menahan tee stream dan bisa membuat pratinjau browser
+        // mentok loading selamanya. Preview/browser/rtc/stream
+        // dilewati total, event-stream dan respons besar juga.
+        const skipStream = /\/api\/(chat|messages|conversations|threads|upload|files|media|attachments|spaces|browser|preview|stream|rtc|webrtc|livekit|signaling|remote)/.test(path) ||
+          /browser|preview|webrtc|livekit|signaling/i.test(path);
         if (sameOrigin && !skipStream && (path.startsWith("/api/") || String(method).toUpperCase() === "POST")) {
           p.then((res) => {
             try {
               if (!res.ok) return;
               const ct = (res.headers && res.headers.get("content-type")) || "";
-              if (!/json|text/.test(ct)) return;
+              if (!/json|text/.test(ct) || /event-stream/.test(ct)) return;
+              const len = Number((res.headers &&
+                res.headers.get("content-length")) || 0);
+              if (len > 400000) return;
               res.clone().text().then((txt) => inspectText(txt)).catch(() => {});
             } catch (_) {}
           }).catch(() => {});
