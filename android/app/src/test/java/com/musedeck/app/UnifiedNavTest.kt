@@ -7,17 +7,17 @@ import org.junit.Test
 class UnifiedNavTest {
 
     @Test
-    fun `satu bar memuat semua tujuh tombol urut`() {
+    fun `satu bar memuat semua enam tombol urut tanpa Beranda duplikat`() {
         assertEquals(
             listOf(
                 "Akun", "Monitor", "Sesi", "Pengaturan",
-                "Ganti akun", "Muat ulang", "Beranda"
+                "Ganti akun", "Muat ulang"
             ),
             UnifiedNav.items.map { it.labelId }
         )
-        assertEquals(7, UnifiedNav.items.size)
+        assertEquals(6, UnifiedNav.items.size)
         assertEquals(
-            listOf(0, 1, 2, 3, -1, -1, -1),
+            listOf(0, 1, 2, 3, -1, -1),
             UnifiedNav.items.map { it.tabIndex }
         )
     }

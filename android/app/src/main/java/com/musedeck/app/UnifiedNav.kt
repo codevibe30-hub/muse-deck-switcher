@@ -3,8 +3,10 @@ package com.musedeck.app
 /**
  * Satu-satunya navigation bar bawah (floating pill): memuat SEMUA
  * tombol navigasi dalam satu bar — 4 tab dashboard
- * (Akun|Monitor|Sesi|Pengaturan) + 3 aksi halaman akun
- * (Ganti akun|Muat ulang|Beranda). Tidak ada bar kedua.
+ * (Akun|Monitor|Sesi|Pengaturan) + 2 aksi halaman akun
+ * (Ganti akun|Muat ulang). Akun dan dashboard itu permukaan
+ * yang sama, jadi cukup satu tombol Akun untuk itu — tidak
+ * ada tombol/halaman Beranda terpisah yang isinya sama.
  *
  * Label tampil utuh (boleh 2 baris untuk yang dua kata), bobot
  * lebar tombol berlabel panjang sedikit lebih besar supaya semua
@@ -27,8 +29,7 @@ object UnifiedNav {
         Item("sesi", "Sesi", "Session", 1.0f, 2),
         Item("pengaturan", "Pengaturan", "Settings", 1.18f, 3),
         Item("ganti", "Ganti akun", "Switch", 1.18f, -1),
-        Item("muat", "Muat ulang", "Reload", 1.18f, -1),
-        Item("beranda", "Beranda", "Home", 1.0f, -1)
+        Item("muat", "Muat ulang", "Reload", 1.18f, -1)
     )
 
     /**

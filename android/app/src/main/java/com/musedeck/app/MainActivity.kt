@@ -896,7 +896,9 @@ class MainActivity : AppCompatActivity() {
      * SATU navigation bar floating di bawah (pill membulat penuh,
      * margin kiri-kanan-bawah, bayangan halus) yang memuat SEMUA
      * tombol: Akun|Monitor|Sesi|Pengaturan|Ganti akun|Muat
-     * ulang|Beranda. Tidak ada bar kedua. Padding bawah konten
+     * ulang. Akun = dashboard itu sendiri (satu permukaan,
+     * tanpa tombol Beranda duplikat). Tidak ada bar kedua.
+     * Padding bawah konten
      * menjaga composer/isi dashboard tidak tertutup pill.
      */
     private fun buildUi() {
@@ -940,8 +942,8 @@ class MainActivity : AppCompatActivity() {
             val selected = profiles.firstOrNull { it.id == store.selectedProfileId }
             if (selected != null) requestConnect(selected) else toast(
                 s(
-                    "Belum ada profil VPN. Ketuk Beranda, lalu Proxy/VPN, lalu Impor file .conf.",
-                    "No VPN profile yet. Tap Home, then Proxy/VPN, then Import .conf file."
+                    "Belum ada profil VPN. Ketuk Akun, lalu Proxy/VPN, lalu Impor file .conf.",
+                    "No VPN profile yet. Tap Accounts, then Proxy/VPN, then Import .conf file."
                 )
             )
         }.apply {
@@ -1362,10 +1364,11 @@ class MainActivity : AppCompatActivity() {
         // SATU navigation bar floating untuk semuanya: pill
         // membulat penuh melayang di atas konten (margin
         // kiri-kanan-bawah, bayangan halus, tidak nempel tepi),
-        // memuat SEMUA 7 tombol Akun|Monitor|Sesi|Pengaturan|
-        // Ganti akun|Muat ulang|Beranda. Tidak ada bar kedua —
-        // bar lama Ganti akun/Muat ulang/Beranda dan pill tab
-        // dashboard dilebur ke sini.
+        // memuat SEMUA tombol Akun|Monitor|Sesi|Pengaturan|
+        // Ganti akun|Muat ulang. Akun dan dashboard permukaan
+        // yang sama: cukup satu tombol Akun, tanpa Beranda
+        // duplikat. Tidak ada bar kedua — bar lama dan pill
+        // tab dashboard dilebur ke sini.
         val unifiedNav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1382,8 +1385,7 @@ class MainActivity : AppCompatActivity() {
             "sesi" to DeckIcon.SESSION,
             "pengaturan" to DeckIcon.SETTINGS,
             "ganti" to DeckIcon.SWAP,
-            "muat" to DeckIcon.REFRESH,
-            "beranda" to DeckIcon.HOME
+            "muat" to DeckIcon.REFRESH
         )
         for ((navIndex, item) in UnifiedNav.items.withIndex()) {
             val label = s(item.labelId, item.labelEn)
@@ -1394,12 +1396,19 @@ class MainActivity : AppCompatActivity() {
                         closeDashboard()
                         if (!vpnState.blocked) activeWebView()?.reload()
                     }
-                    "beranda" ->
-                        if (dashboardOpen) closeDashboard()
-                        else openDashboard()
                     else -> {
-                        if (!dashboardOpen) openDashboard()
-                        switchDashTab(item.tabIndex)
+                        // Akun = dashboard itu sendiri: ketuk di
+                        // halaman akun membuka tab Akun, ketuk lagi
+                        // saat tab Akun tampil kembali ke halaman
+                        // akun. Tab lain membuka dashboard tab itu.
+                        if (dashboardOpen && item.tabIndex == 0 &&
+                            dashTab == 0
+                        ) {
+                            closeDashboard()
+                        } else {
+                            if (!dashboardOpen) openDashboard()
+                            switchDashTab(item.tabIndex)
+                        }
                     }
                 }
             }.apply {
@@ -1419,10 +1428,9 @@ class MainActivity : AppCompatActivity() {
                 contentDescription = when (item.id) {
                     "ganti" -> s("Ganti akun, pindah akun", "Switch account")
                     "muat" -> s("Muat ulang halaman", "Reload the page")
-                    "beranda" -> s(
-                        "Beranda, buka dashboard: akun, VPN, " +
-                            "Pengaturan, Repo",
-                        "Home, open the dashboard")
+                    "akun" -> s(
+                        "Akun, dashboard akun",
+                        "Accounts, account dashboard")
                     else -> label
                 }
                 layoutParams = LinearLayout.LayoutParams(
@@ -1435,7 +1443,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (item.tabIndex >= 0) dashTabButtons.add(btn)
             if (item.id == "ganti") bottomSwitcherButton = btn
-            if (item.id == "beranda") homeButton = btn
+            if (item.id == "akun") homeButton = btn
             unifiedNav.addView(btn)
         }
         dashboardRoot = LinearLayout(this).apply {
@@ -2240,8 +2248,8 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Keadaan visual bar navigasi tunggal floating: tab aktif
-     * pill putih hanya saat dashboard terbuka, Beranda menyala
-     * saat dashboard terbuka, sisanya abu lembut.
+     * pill putih hanya saat dashboard terbuka (Akun menyala
+     * saat permukaan dashboard akun tampil), sisanya abu.
      */
     private fun refreshUnifiedNav() {
         val active = UnifiedNav.activeTabIndex(dashboardOpen, dashTab)
@@ -2255,16 +2263,6 @@ class MainActivity : AppCompatActivity() {
             btn.setTypeface(
                 btn.typeface,
                 if (isActive) Typeface.BOLD else Typeface.NORMAL)
-        }
-        homeButton?.apply {
-            background = if (dashboardOpen) glassAccentBg(18)
-                else roundedBg(Color.TRANSPARENT, 18)
-            setTextColor(if (dashboardOpen) onAccent else inkSecondary)
-            (compoundDrawables[1] as? DeckIconDrawable)?.tintColor =
-                if (dashboardOpen) onAccent else inkSecondary
-            setTypeface(
-                typeface,
-                if (dashboardOpen) Typeface.BOLD else Typeface.NORMAL)
         }
     }
 
@@ -5782,7 +5780,7 @@ class MainActivity : AppCompatActivity() {
             message = s(
                 "Timezone/bahasa halaman mengikuti profil VPN (Auto). " +
                     "Ini yang dilihat website, terpisah dari bahasa tampilan " +
-                    "aplikasi (Beranda, lalu Pengaturan, lalu Bahasa). Timezone tersimpan di akun " +
+                    "aplikasi (Akun, lalu Pengaturan, lalu Bahasa). Timezone tersimpan di akun " +
                     "Muse diubah di settings akun. Mikrofon/kamera hanya " +
                     "setelah dialog izin per akun; WebRTC tetap diblokir kecuali pratinjau browser Muse (kandidat IP lokal disaring saat VPN).",
                 "Page timezone/language follow the VPN profile (Auto). " +
@@ -6141,7 +6139,7 @@ class MainActivity : AppCompatActivity() {
             message = s(
                 "Bahasa teks Muse Deck saja. Ini tidak mengubah bahasa " +
                     "halaman yang dilihat website — itu diatur terpisah di " +
-                    "Beranda, lalu Pengaturan, lalu Privasi (bahasa halaman).",
+                    "Akun, lalu Pengaturan, lalu Privasi (bahasa halaman).",
                 "The language of Muse Deck's own text only. This does not " +
                     "change the page language websites see — that is set " +
                     "separately in Home, then Settings, then Privacy (page language)."
@@ -6188,7 +6186,7 @@ class MainActivity : AppCompatActivity() {
         container.addView(
             label(
                 "Bahasa tampilan aplikasi. Bisa diganti kapan saja di " +
-                    "Beranda, lalu Pengaturan, lalu Bahasa. / App display language. " +
+                    "Akun, lalu Pengaturan, lalu Bahasa. / App display language. " +
                     "You can change it anytime in Home, then Settings, then Language.",
                 15f, color = inkSecondary
             ).apply {
@@ -6257,17 +6255,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun tourSteps(): List<TourStep> = listOf(
         TourStep(
-            s("1. Tombol Beranda", "1. The Home button"),
+            s("1. Tombol Akun", "1. The Accounts button"),
             s(
                 "Selamat datang! Layar utama sengaja bersih: halaman " +
                     "Muse besar di tengah. Semua menu ada di dashboard " +
-                    "di balik tombol Beranda paling kanan bawah — yang " +
-                    "sedang dilingkari biru itu. Ketuk Beranda untuk " +
+                    "di balik tombol Akun di bar navigasi bawah — yang " +
+                    "sedang dilingkari biru itu. Ketuk Akun untuk " +
                     "membuka dashboard, ketuk lagi untuk kembali.",
                 "Welcome! The main screen is clean on purpose: the Muse " +
                     "page is big in the middle. Every menu lives in the " +
-                    "dashboard behind the Home button at the bottom " +
-                    "right — the one circled in blue. Tap Home to open " +
+                    "dashboard behind the Accounts button in the bottom " +
+                    "navigation bar — the one circled in blue. Tap Accounts to open " +
                     "the dashboard, tap it again to go back."
             )
         ),
@@ -6331,13 +6329,13 @@ class MainActivity : AppCompatActivity() {
                     "kebocoran, Bahasa, Pembaruan, Diagnostik, Folder " +
                     "unduhan, Notifikasi, dan Ulangi tour kalau mau " +
                     "melihat tour ini lagi. Di bawah halaman Muse ada " +
-                    "Ganti akun, Muat ulang, dan Beranda (dashboard). " +
+                    "Akun (dashboard), Ganti akun, dan Muat ulang. " +
                     "Selesai — selamat memakai Muse Deck!",
                 "Under Settings is everything else: Privacy, Leak test, " +
                     "Language, Updates, Diagnostics, Download folder, " +
                     "Notifications, and Replay the tour if you want to " +
                     "see this tour again. Below the Muse page are an " +
-                    "Switch account, Reload, and Home (the dashboard). " +
+                    "Accounts (the dashboard), Switch account, and Reload. " +
                     "Done — enjoy Muse Deck!"
             )
         )
@@ -7139,7 +7137,7 @@ class MainActivity : AppCompatActivity() {
             message = s(
                 "Akun \"$accountName\" — ${pending.host} meminta akses " +
                     "$kindLower (mis. voice input). Pilihan selalu/blokir " +
-                    "tersimpan untuk akun ini dan bisa dicabut di Beranda, lalu Pengaturan, lalu Privasi. " +
+                    "tersimpan untuk akun ini dan bisa dicabut di Akun, lalu Pengaturan, lalu Privasi. " +
                     "WebRTC dan lokasi tetap diblokir.",
                 "Account \"$accountName\" — ${pending.host} is asking for " +
                     "$kindLower access (e.g. voice input). Always/block " +
@@ -7747,7 +7745,7 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread {
             toast(s(
                 "Tersimpan: ${saved.fileName} di ${saved.location}. " +
-                    "Lihat di Beranda, lalu Pengaturan, lalu Unduhan.",
+                    "Lihat di Akun, lalu Pengaturan, lalu Unduhan.",
                 "Saved: ${saved.fileName} in ${saved.location}. " +
                     "See it in Home, then Settings, then Downloads."
             ))
@@ -9593,7 +9591,7 @@ class MainActivity : AppCompatActivity() {
             message = s(
                 "Notifikasi sistem untuk peristiwa aplikasi. Suara " +
                     "bawaan mati. Notifikasi pembaruan berkala diatur " +
-                    "di Beranda, lalu Pengaturan, lalu Pembaruan. Semua butuh izin notifikasi " +
+                    "di Akun, lalu Pengaturan, lalu Pembaruan. Semua butuh izin notifikasi " +
                     "Android; menyalakan pilihan di sini akan " +
                     "memintanya bila belum diberikan. Supaya notif " +
                     "latar tidak dibunuh sistem, izinkan notifikasi " +
@@ -9842,7 +9840,7 @@ class MainActivity : AppCompatActivity() {
                                 s(
                                     "Versi ${latest.version} tersedia, tapi " +
                                         "kamu melewati versi ini. Berhenti " +
-                                        "melewati di Beranda, lalu Pengaturan, lalu Pembaruan, " +
+                                        "melewati di Akun, lalu Pengaturan, lalu Pembaruan, " +
                                         "untuk diberitahu lagi.",
                                     "Version ${latest.version} is " +
                                         "available, but you skipped this " +
