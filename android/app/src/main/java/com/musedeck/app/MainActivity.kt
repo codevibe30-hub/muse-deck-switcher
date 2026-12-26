@@ -892,17 +892,18 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Layar utama bersih: bar atas tipis (nama akun aktif, status
-     * VPN ringkas), WebView memenuhi sisa layar, bar bawah:
-     * Ganti akun (popup list akun lebar), Muat ulang, Beranda.
-     * Beranda (paling kanan bawah) membuka dashboard berisi yang
-     * tadinya sidebar kiri: heading, Tambah akun + Impor, kartu
-     * akun Weekly/Bonus, Dark|Light, Proxy/VPN, Pengaturan, Repo.
-     * Tidak ada sidebar kiri / tombol hamburger lagi.
+     * VPN ringkas), WebView/dashboard memenuhi sisa layar, dan
+     * SATU navigation bar floating di bawah (pill membulat penuh,
+     * margin kiri-kanan-bawah, bayangan halus) yang memuat SEMUA
+     * tombol: Akun|Monitor|Sesi|Pengaturan|Ganti akun|Muat
+     * ulang|Beranda. Tidak ada bar kedua. Padding bawah konten
+     * menjaga composer/isi dashboard tidak tertutup pill.
      */
     private fun buildUi() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(canvas)
+            setPadding(0, 0, 0, dp(88))
         }
 
         // Bar atas tipis: akun aktif + status VPN ringkas (tanpa hamburger).
@@ -1051,48 +1052,6 @@ class MainActivity : AppCompatActivity() {
         blockedOverlay.addView(overlayButtons)
         webContainer.addView(blockedOverlay)
         content.addView(webContainer)
-
-        // Bar bawah ringkas: navigasi halaman akun aktif.
-        val bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = glassBg(24, pekat = true)
-            elevation = dp(6).toFloat()
-            setPadding(dp(12), dp(6), dp(12), dp(8))
-        }
-        fun navButton(text: String, desc: String, weight: Float, action: () -> Unit) =
-            smallButton(text, action).apply {
-                textSize = 14f
-                setPadding(dp(4), dp(8), dp(4), dp(8))
-                contentDescription = desc
-                layoutParams = LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, weight
-                ).apply { marginEnd = dp(6) }
-            }
-        // Area kiri bar bawah: satu tombol Ganti akun, di-tap
-        // keluar popup list akun lebar (design sheet Pilih akun).
-        val switcherBtn = navButton(
-            s("Ganti akun", "Switch account"),
-            s("Pindah akun", "Switch account"), 1.1f
-        ) { showAccountSwitcherPopup() }
-        switcherBtn.withDeckIcon(DeckIcon.SWAP, ink, 18)
-        bottomSwitcherButton = switcherBtn
-        bottomBar.addView(switcherBtn)
-        bottomBar.addView(navButton(s("Muat ulang", "Reload"), s("Muat ulang halaman", "Reload the page"), 1.4f) {
-            closeDashboard()
-            if (!vpnState.blocked) activeWebView()?.reload()
-        })
-        // Beranda paling kanan: tampilannya dashboard (isi sidebar lama),
-        // bukan halaman utama Muse lagi. Ketuk lagi untuk kembali.
-        val homeBtn = navButton(
-            s("Beranda", "Home"),
-            s("Buka dashboard: akun, VPN, Pengaturan, Repo",
-              "Open the dashboard: accounts, VPN, Settings, Repo"), 1.2f
-        ) { if (dashboardOpen) closeDashboard() else openDashboard() }
-        homeBtn.apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = 0 }
-        homeButton = homeBtn
-        bottomBar.addView(homeBtn)
-        content.addView(bottomBar)
 
         // ---- Dashboard Beranda (isi sidebar lama) ----
         val dashboardContent = LinearLayout(this).apply {
@@ -1400,53 +1359,98 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             )
         }
-        // Bottom nav pill MUSENATIX: tab aktif putih, sisanya abu.
-        val pillNav = LinearLayout(this).apply {
+        // SATU navigation bar floating untuk semuanya: pill
+        // membulat penuh melayang di atas konten (margin
+        // kiri-kanan-bawah, bayangan halus, tidak nempel tepi),
+        // memuat SEMUA 7 tombol Akun|Monitor|Sesi|Pengaturan|
+        // Ganti akun|Muat ulang|Beranda. Tidak ada bar kedua —
+        // bar lama Ganti akun/Muat ulang/Beranda dan pill tab
+        // dashboard dilebur ke sini.
+        val unifiedNav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = glassBg(32, pekat = true)
-            elevation = dp(8).toFloat()
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { setMargins(dp(14), dp(8), dp(14), dp(10)) }
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(
+                if (night) Color.parseColor("#1b1b1d")
+                else Color.parseColor("#fffdf8"), 36, hairline)
+            elevation = dp(10).toFloat()
+            setPadding(dp(6), dp(6), dp(6), dp(6))
         }
         dashTabButtons.clear()
-        val tabLabels = listOf(
-            s("Akun", "Accounts"), "Monitor",
-            s("Sesi", "Sessions"), s("Pengaturan", "Settings")
+        val navIcons = mapOf(
+            "akun" to DeckIcon.ACCOUNT,
+            "monitor" to DeckIcon.MONITOR,
+            "sesi" to DeckIcon.SESSION,
+            "pengaturan" to DeckIcon.SETTINGS,
+            "ganti" to DeckIcon.SWAP,
+            "muat" to DeckIcon.REFRESH,
+            "beranda" to DeckIcon.HOME
         )
-        val tabIcons = listOf(
-            DeckIcon.ACCOUNT, DeckIcon.MONITOR,
-            DeckIcon.SESSION, DeckIcon.SETTINGS
-        )
-        for ((index, tabLabel) in tabLabels.withIndex()) {
-            val btn = smallButton(tabLabel) { switchDashTab(index) }
-                .apply {
-                    textSize = 12f
-                    withDeckIcon(tabIcons[index], inkSecondary, 23, top = true)
-                    minHeight = dp(60)
-                    setPadding(dp(2), dp(6), dp(2), dp(6))
-                    layoutParams = LinearLayout.LayoutParams(
-                        0, dp(60), 1f)
-                        .apply { if (index < 3) marginEnd = dp(6) }
+        for ((navIndex, item) in UnifiedNav.items.withIndex()) {
+            val label = s(item.labelId, item.labelEn)
+            val btn = smallButton(label) {
+                when (item.id) {
+                    "ganti" -> showAccountSwitcherPopup()
+                    "muat" -> {
+                        closeDashboard()
+                        if (!vpnState.blocked) activeWebView()?.reload()
+                    }
+                    "beranda" ->
+                        if (dashboardOpen) closeDashboard()
+                        else openDashboard()
+                    else -> {
+                        if (!dashboardOpen) openDashboard()
+                        switchDashTab(item.tabIndex)
+                    }
                 }
-            dashTabButtons.add(btn)
-            pillNav.addView(btn)
+            }.apply {
+                textSize = 8.5f
+                maxLines = 2
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                setLineSpacing(0f, 0.95f)
+                background = roundedBg(Color.TRANSPARENT, 28)
+                elevation = 0f
+                setTextColor(inkSecondary)
+                withDeckIcon(
+                    navIcons.getValue(item.id), inkSecondary, 20, top = true)
+                compoundDrawablePadding = dp(3)
+                minHeight = dp(58)
+                setPadding(dp(1), dp(5), dp(1), dp(5))
+                contentDescription = when (item.id) {
+                    "ganti" -> s("Ganti akun, pindah akun", "Switch account")
+                    "muat" -> s("Muat ulang halaman", "Reload the page")
+                    "beranda" -> s(
+                        "Beranda, buka dashboard: akun, VPN, " +
+                            "Pengaturan, Repo",
+                        "Home, open the dashboard")
+                    else -> label
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    0, dp(58), item.weight)
+                    .apply {
+                        if (navIndex < UnifiedNav.items.lastIndex) {
+                            marginEnd = dp(2)
+                        }
+                    }
+            }
+            if (item.tabIndex >= 0) dashTabButtons.add(btn)
+            if (item.id == "ganti") bottomSwitcherButton = btn
+            if (item.id == "beranda") homeButton = btn
+            unifiedNav.addView(btn)
         }
         dashboardRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(canvas)
             visibility = View.GONE
             addView(dashboardScroll)
-            addView(pillNav)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             )
         }
-        // Dashboard menggantikan area WebView (di atas bar bawah),
-        // WebView tidak dibuat ulang jadi sesi/halaman tetap hidup.
-        content.addView(dashboardRoot, content.indexOfChild(bottomBar))
+        // Dashboard menggantikan area WebView, WebView tidak
+        // dibuat ulang jadi sesi/halaman tetap hidup. Bar
+        // navigasi tunggal floating ditambah ke frame luar.
+        content.addView(dashboardRoot)
 
         // Frame luar supaya kartu tour bisa melayang di atas dashboard juga.
         val frame = FrameLayout(this).apply {
@@ -1457,6 +1461,14 @@ class MainActivity : AppCompatActivity() {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
+            )
+            addView(
+                unifiedNav,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM
+                ).apply { setMargins(dp(10), 0, dp(10), dp(12)) }
             )
         }
         rootFrame = frame
@@ -2211,10 +2223,7 @@ class MainActivity : AppCompatActivity() {
         dashboardOpen = true
         dashboardRoot.visibility = View.VISIBLE
         if (::webContainer.isInitialized) webContainer.visibility = View.GONE
-        homeButton?.apply {
-            setTextColor(onAccent)
-            background = glassAccentBg(18)
-        }
+        refreshUnifiedNav()
         refreshProfilesInBackground()
         maybeDailyReports()
     }
@@ -2226,9 +2235,36 @@ class MainActivity : AppCompatActivity() {
             dashboardRoot.visibility = View.GONE
         }
         if (::webContainer.isInitialized) webContainer.visibility = View.VISIBLE
+        refreshUnifiedNav()
+    }
+
+    /**
+     * Keadaan visual bar navigasi tunggal floating: tab aktif
+     * pill putih hanya saat dashboard terbuka, Beranda menyala
+     * saat dashboard terbuka, sisanya abu lembut.
+     */
+    private fun refreshUnifiedNav() {
+        val active = UnifiedNav.activeTabIndex(dashboardOpen, dashTab)
+        for ((i, btn) in dashTabButtons.withIndex()) {
+            val isActive = i == active
+            btn.background = if (isActive) glassAccentBg(18)
+                else roundedBg(Color.TRANSPARENT, 18)
+            btn.setTextColor(if (isActive) onAccent else inkSecondary)
+            (btn.compoundDrawables[1] as? DeckIconDrawable)?.tintColor =
+                if (isActive) onAccent else inkSecondary
+            btn.setTypeface(
+                btn.typeface,
+                if (isActive) Typeface.BOLD else Typeface.NORMAL)
+        }
         homeButton?.apply {
-            setTextColor(ink)
-            background = glassBg(18)
+            background = if (dashboardOpen) glassAccentBg(18)
+                else roundedBg(Color.TRANSPARENT, 18)
+            setTextColor(if (dashboardOpen) onAccent else inkSecondary)
+            (compoundDrawables[1] as? DeckIconDrawable)?.tintColor =
+                if (dashboardOpen) onAccent else inkSecondary
+            setTypeface(
+                typeface,
+                if (dashboardOpen) Typeface.BOLD else Typeface.NORMAL)
         }
     }
 
@@ -2262,17 +2298,7 @@ class MainActivity : AppCompatActivity() {
             section.visibility =
                 if (i == dashTab) View.VISIBLE else View.GONE
         }
-        for ((i, btn) in dashTabButtons.withIndex()) {
-            val active = i == dashTab
-            btn.background = if (active) glassAccentBg(28)
-                else roundedBg(Color.TRANSPARENT, 28)
-            btn.setTextColor(if (active) onAccent else inkSecondary)
-            (btn.compoundDrawables[1] as? DeckIconDrawable)?.tintColor =
-                if (active) onAccent else inkSecondary
-            btn.setTypeface(
-                btn.typeface,
-                if (active) Typeface.BOLD else Typeface.NORMAL)
-        }
+        refreshUnifiedNav()
         when (dashTab) {
             0 -> renderSummary()
             1 -> renderMonitor()
